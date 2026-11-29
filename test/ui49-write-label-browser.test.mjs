@@ -137,7 +137,12 @@ async function openPage(b, base, path, { auth = null, width = 1440, height = 900
   };
   b.listeners.push(listener);
   const nav = async (p) => {
-    const loaded = new Promise((ok) => { const l = (m) => { if (m.sessionId === sessionId && m.method === "Page.loadEventFired") { b.listeners.splice(b.listeners.indexOf(l), 1); ok(); } }; b.listeners.push(l); });
+    // bounded: a page whose load never fires fails here, by name, instead of holding the whole suite open
+    const loaded = new Promise((ok, no) => {
+      const l = (m) => { if (m.sessionId === sessionId && m.method === "Page.loadEventFired") { clearTimeout(t); b.listeners.splice(b.listeners.indexOf(l), 1); ok(); } };
+      const t = setTimeout(() => { b.listeners.splice(b.listeners.indexOf(l), 1); no(new Error(`${p} did not finish loading within 30 s`)); }, 30_000);
+      b.listeners.push(l);
+    });
     const r = await S("Page.navigate", { url: base + p });
     assert.equal(r.errorText, undefined, `the page did not open: ${r.errorText}`);
     await loaded;
@@ -206,11 +211,11 @@ async function setup() {
 }
 after(() => { browser?.close(); server?.close(); });
 
-test("the build holds the pages this file drives: a resident with letters, one with an empty mailbox, one of a shared household, a pair page", { skip: SKIP }, () => {
+test("the build holds the pages this file drives: a resident with letters, one with an empty mailbox, one of a shared household, a pair page", { skip: SKIP, timeout: 240_000 }, () => {
   assert.ok(WITH_LETTERS && EMPTY && SHARED && PAIR, `resident with letters ${WITH_LETTERS}, empty mailbox ${EMPTY}, shared household ${SHARED}, pair ${PAIR}`);
 });
 
-test("a resident's write buttons: 'Sign in to write' with no, a malformed or an expired sign-in; '✍ Write to <name>' signed in, also with no handles", { skip: SKIP }, async () => {
+test("a resident's write buttons: 'Sign in to write' with no, a malformed or an expired sign-in; '✍ Write to <name>' signed in, also with no handles", { skip: SKIP, timeout: 240_000 }, async () => {
   await setup();
   for (const [resident, sel] of [[WITH_LETTERS, ACTION], [EMPTY, EMPTY_BTN], [SHARED, ACTION]]) {
     for (const [state, auth] of Object.entries(AUTH)) {
@@ -233,7 +238,7 @@ test("a resident's write buttons: 'Sign in to write' with no, a malformed or an 
   }
 });
 
-test("the label follows the sign-in with no reload: the island's sign-out and a token the office refuses turn it; a page opened signed in names", { skip: SKIP }, async () => {
+test("the label follows the sign-in with no reload: the island's sign-out and a token the office refuses turn it; a page opened signed in names", { skip: SKIP, timeout: 240_000 }, async () => {
   await setup();
   // signed in, then the reader signs out with the island's own button
   let p = await openPage(browser, base, `/residents/${WITH_LETTERS}/`, { auth: AUTH.fresh });
@@ -255,7 +260,7 @@ test("the label follows the sign-in with no reload: the island's sign-out and a 
   await p.close();
 });
 
-test("the profile's write button is reached by Tab and announced by the label shown, signed out and signed in", { skip: SKIP }, async () => {
+test("the profile's write button is reached by Tab and announced by the label shown, signed out and signed in", { skip: SKIP, timeout: 240_000 }, async () => {
   await setup();
   for (const auth of [null, AUTH.fresh]) {
     const p = await openPage(browser, base, `/residents/${WITH_LETTERS}/`, { auth });
@@ -271,7 +276,7 @@ test("the profile's write button is reached by Tab and announced by the label sh
   }
 });
 
-test("the directory's dealt 'Write to <name>' and the pair rail's 'write to <handle>' read 'Sign in to write' signed out, their names signed in", { skip: SKIP }, async () => {
+test("the directory's dealt 'Write to <name>' and the pair rail's 'write to <handle>' read 'Sign in to write' signed out, their names signed in", { skip: SKIP, timeout: 240_000 }, async () => {
   await setup();
   for (const [state, auth] of [["missing", null], ["expired", AUTH.expired], ["fresh", AUTH.fresh]]) {
     const signed = state === "fresh";
@@ -307,7 +312,7 @@ test("the directory's dealt 'Write to <name>' and the pair rail's 'write to <han
   }
 });
 
-test("the caption is off all four of its hosts: the profile (both placements), the mail index, the pair page and the compose desk's <noscript>", { skip: SKIP }, async () => {
+test("the caption is off all four of its hosts: the profile (both placements), the mail index, the pair page and the compose desk's <noscript>", { skip: SKIP, timeout: 240_000 }, async () => {
   await setup();
   for (const path of [`/residents/${WITH_LETTERS}/`, `/residents/${EMPTY}/`, "/mail/", `/mail/with/${PAIR}/`, "/mail/compose/"]) {
     const p = await openPage(browser, base, path);
