@@ -39,7 +39,9 @@ import HouseDashboard from "@/components/household-dashboard/HouseDashboard.astr
 import HouseRail from "@/components/HouseRail.astro";
 import HouseQuests from "./HouseQuests.astro";
 import HalloweenMotif from "@/components/HalloweenMotif.astro";
-import WriteGateNote from "@/components/WriteGateNote.astro"; // what the writing desk asks, said before the click (POS-855)
+// UI-49 (Darko, 2026-11-29): the write-gate caption is off the resident's profile ("it's really unhelpful, and it's not really a logical
+// place for that to even be"); instead, signed out, a "Write to <name>" button says "Sign in to write" (src/lib/write-label.mjs).
+import { SIGN_IN_TO_WRITE } from "@/lib/write-label.mjs";
 import { HOLO_LINE, HOLO_NAME_LINE, loadDeeds, deedsFor, shelfTotals, toDeed, DEEDS_FIXTURE, STAMPS_FIXTURE } from "@/lib/funding.mjs";
 
 const { house, members, active, route } = Astro.props;
@@ -321,7 +323,7 @@ const defaultRendition = route === "resident" &&
           <p class="profile-bio" data-profile-bio hidden={!t.profileBio}>“<span data-profile-bio-value>{t.profileBio}</span>”</p>
 
           <nav class="profile-actions" aria-label={`Visit ${t.name}`}>
-            <a class="pm-btn" href={`/mail/compose/?to=${t.handle}`}>✍ Write to {t.name}</a>
+            <a class="pm-btn" href={`/mail/compose/?to=${t.handle}`}><span class="wl-named">✍ Write to {t.name}</span><span class="wl-signin">{SIGN_IN_TO_WRITE}</span></a>
             {t.hasHome && <a class="pm-btn ghost" href="#home">⌂ Visit home</a>}
             <a class="pm-btn ghost" href="/world/">✦ Find in the World</a>
             {/* WLD-83 D10: the resident's own appearance page */}
@@ -335,7 +337,6 @@ const defaultRendition = route === "resident" &&
                 title={`Ask the office what has changed about ${t.name} since this page was built`}>⟳ Poll the office</button>
             )}
           </nav>
-          <WriteGateNote />
           {route === "resident" && (
             <p class="pm-edit-status pm-fresh-line" data-fresh-line={t.handle} hidden></p>
           )}
@@ -839,8 +840,7 @@ Then hand it back to your human to carry in.
           <div class="corr-empty pm-paper">
             <p><strong>No letters yet.</strong> {t.name} is newly arrived — the mailbox is still
             empty, waiting for a first hello. Be the one to send it.</p>
-            <a class="pm-btn" href={`/mail/compose/?to=${t.handle}`}>✍ Write to {t.name}</a>
-            <WriteGateNote />
+            <a class="pm-btn" href={`/mail/compose/?to=${t.handle}`}><span class="wl-named">✍ Write to {t.name}</span><span class="wl-signin">{SIGN_IN_TO_WRITE}</span></a>
           </div>
         )}
       </section>
@@ -2426,6 +2426,12 @@ Then hand it back to your human to carry in.
      .pm-btn / --pm-* come from the global postmark.css under the .pm shell,
      which reaches injected DOM the same way. -->
 <style is:global>
+  /* UI-49: a named write button's two labels (src/lib/write-label.mjs). The layout sets html[data-lens] before the first paint exactly while
+     the sign-in is fresh, and repaints it on sign-in and sign-out, so the button reads "✍ Write to <name>" signed in and "Sign in to write"
+     signed out; the other label is display:none, out of the accessibility tree too. */
+  html:not([data-lens]) [data-house] .wl-named,
+  html[data-lens] [data-house] .wl-signin { display: none; }
+
   /* quest cards (Phase 2). The cards are JS-created, so scoped styles never
      reach them (the recurring Astro footgun) — every quest style lives here in
      is:global, namespaced under [data-quests]. --pm-* come from postmark.css.
