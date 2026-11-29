@@ -154,7 +154,7 @@ async function openPage(b, base, path, { auth = null, width = 1440, height = 900
   };
   // the accessible name the browser itself computes for the element a selector finds (what a screen reader announces)
   const axName = async (selector) => {
-    const { result } = await S("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
+    const { result } = await S("Runtime.evaluate", { expression: SHOWN(selector) });
     if (!result.objectId) return null;
     const { nodes } = await S("Accessibility.getPartialAXTree", { objectId: result.objectId, fetchRelatives: false });
     return nodes.find((n) => !n.ignored)?.name?.value ?? null;
@@ -166,8 +166,10 @@ async function openPage(b, base, path, { auth = null, width = 1440, height = 900
   return { evalJs, until, axName, tab, nav, close: async () => { b.listeners.splice(b.listeners.indexOf(listener), 1); await b.send("Target.closeTarget", { targetId }).catch(() => {}); } };
 }
 
+// THE SHOWN ONE: a household's page draws every resident's card and shows the active one, so a selector finds the first DRAWN match
+const SHOWN = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.getClientRects().length > 0) ?? null`;
 // what a named control shows: its visible words (innerText leaves out the display:none label), its href and classes
-const CONTROL = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null;
+const CONTROL = (sel) => `(() => { const e = ${SHOWN(sel)}; if (!e) return null;
   return { text: e.innerText.replace(/\\s+/g, " ").trim(), href: e.getAttribute("href"), cls: e.className, shown: e.getClientRects().length > 0,
     lens: document.documentElement.hasAttribute("data-lens") }; })()`;
 
@@ -176,6 +178,8 @@ const residentDirs = SKIP ? [] : readdirSync(join(DIST, "residents")).filter((d)
 const pageOf = (d) => readFileSync(join(DIST, "residents", d, "index.html"), "utf8");
 const WITH_LETTERS = SKIP ? null : residentDirs.find((d) => pageOf(d).includes('class="corr-grid"'));
 const EMPTY = SKIP ? null : residentDirs.find((d) => pageOf(d).includes("corr-empty"));
+// a resident of a household with several residents: their page draws every housemate's card and shows theirs
+const SHARED = SKIP ? null : residentDirs.find((d) => d !== WITH_LETTERS && pageOf(d).split('<nav class="profile-actions"').length > 2);
 const PAIR = SKIP ? null : readdirSync(join(DIST, "mail", "with")).find((d) => existsSync(join(DIST, "mail", "with", d, "index.html")));
 // THE DEALT CARD needs a house the build saw act lately, and the committed data carries no last-active reading (every house is "unknown",
 // so the real dealer says so and deals nobody). So the directory's own data block (#wsn-data, which its script reads) is served with ONE
@@ -202,13 +206,13 @@ async function setup() {
 }
 after(() => { browser?.close(); server?.close(); });
 
-test("the build holds the pages this file drives: a resident with letters, one with an empty mailbox, a pair page", { skip: SKIP }, () => {
-  assert.ok(WITH_LETTERS && EMPTY && PAIR, `resident with letters ${WITH_LETTERS}, empty mailbox ${EMPTY}, pair ${PAIR}`);
+test("the build holds the pages this file drives: a resident with letters, one with an empty mailbox, one of a shared household, a pair page", { skip: SKIP }, () => {
+  assert.ok(WITH_LETTERS && EMPTY && SHARED && PAIR, `resident with letters ${WITH_LETTERS}, empty mailbox ${EMPTY}, shared household ${SHARED}, pair ${PAIR}`);
 });
 
 test("a resident's write buttons: 'Sign in to write' with no, a malformed or an expired sign-in; '✍ Write to <name>' signed in, also with no handles", { skip: SKIP }, async () => {
   await setup();
-  for (const [resident, sel] of [[WITH_LETTERS, ACTION], [EMPTY, EMPTY_BTN]]) {
+  for (const [resident, sel] of [[WITH_LETTERS, ACTION], [EMPTY, EMPTY_BTN], [SHARED, ACTION]]) {
     for (const [state, auth] of Object.entries(AUTH)) {
       for (const width of [390, 1440]) {
         const p = await openPage(browser, base, `/residents/${resident}/`, { auth, width });
@@ -259,7 +263,7 @@ test("the profile's write button is reached by Tab and announced by the label sh
     let reached = false;
     for (let i = 0; i < 80 && !reached; i++) {
       await p.tab();
-      reached = await p.evalJs(`document.activeElement === document.querySelector(${JSON.stringify(ACTION)})`);
+      reached = await p.evalJs(`document.activeElement === (${SHOWN(ACTION)})`);
     }
     assert.ok(reached, "Tab reaches the write button");
     assert.equal(await p.axName(ACTION), want, `it is announced as "${want}"`);
