@@ -32,10 +32,13 @@ test("the words are Darko's: 'Sign in to write'", () => {
 });
 
 test("a resident's two write buttons carry both labels, to the same desk for the same resident", () => {
-  const BTN = "<a class=\"pm-btn\" href={`/mail/compose/?to=${t.handle}`}>" + LABELS("✍ Write to {t.name}") + "</a>";
+  // Household.astro writes the words itself (the POS-394 render proof builds it from an explicit file list, so it imports nothing new):
+  // they must be SIGN_IN_TO_WRITE's, letter for letter
+  const BTN = "<a class=\"pm-btn\" href={`/mail/compose/?to=${t.handle}`}>" +
+    `<span class="${WRITE_LABEL.named}">✍ Write to {t.name}</span><span class="${WRITE_LABEL.signin}">${SIGN_IN_TO_WRITE}</span></a>`;
   assert.equal(household.split(BTN).length - 1, 2, "the action row's button and the empty mailbox's button");
   assert.doesNotMatch(household, /✍ Write to \{t\.name\}<\/a>/, "no named button is left with its name alone (the signed-out label would be missing)");
-  assert.match(household, /import \{ SIGN_IN_TO_WRITE \} from "@\/lib\/write-label\.mjs";/);
+  assert.doesNotMatch(household, /write-label\.mjs"|SIGN_IN_TO_WRITE\}/, "no import the render proof's projection does not carry");
 });
 
 test("the directory's dealt link carries both labels; the script still fills the name and the desk's href; the dealer's own action is untouched", () => {

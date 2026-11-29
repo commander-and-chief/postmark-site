@@ -75,7 +75,7 @@ test("the gate the note describes is still the gate: the desk's own words match"
 
 test("the resident's profile no longer carries the note (UI-49): both its write buttons stand without it", () => {
   assert.doesNotMatch(household, /WriteGateNote/, "Household.astro neither imports nor renders the note");
-  const BTN = '✍ Write to {t.name}</span><span class="wl-signin">{SIGN_IN_TO_WRITE}</span></a>';
+  const BTN = '✍ Write to {t.name}</span><span class="wl-signin">Sign in to write</span></a>';
   const at = [];
   for (let i = household.indexOf(BTN); i >= 0; i = household.indexOf(BTN, i + 1)) at.push(i);
   assert.equal(at.length, 2, "expected exactly two named write buttons on the resident's page: the action row's and the empty mailbox's");
