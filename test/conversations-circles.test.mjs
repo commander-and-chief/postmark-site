@@ -40,7 +40,9 @@ const FX = JSON.parse(readFileSync(join(ROOT, "test/fixtures/circles.sample.json
 // ── the harness page, read out of the real one ──────────────────────────────────────────────────────────────────────────
 
 const between = (s, a, b, from = 0) => { const i = s.indexOf(a, from); const j = s.indexOf(b, i + a.length); assert.ok(i > -1 && j > i, `the page still carries ${a}`); return s.slice(i + a.length, j); };
-const MAIN = between(PAGE_SRC, '<main class="pm-wrap convo">', "</main>");
+const MAIN = between(PAGE_SRC, '<main class="pm-wrap convo">', "</main>")
+  .replace('data-human-names={JSON.stringify(humanNames)}',
+    'data-human-names="{&quot;human-of-hartfield&quot;:&quot;Laurie &lt;alias&gt;, of Hartfield&quot;}"');
 const INLINE = between(PAGE_SRC, "<script is:inline>", "</script>");
 const MODULE = between(PAGE_SRC, "\n  <script>\n", "</script>", PAGE_SRC.indexOf("</script>", PAGE_SRC.indexOf("<script is:inline>")));
 const STYLE = between(PAGE_SRC, "<style is:global>", "</style>");     // CORE-156: the page's own stylesheet, for the tests that measure the drawing (openPage's `styled`)
@@ -316,6 +318,21 @@ test("B · WHOLE: an opening message is drawn WHOLE (every word to its last, its
     // speech is the most user-authored text on the site: it is text, never markup
     assert.equal(await p.evalJs(`${CARD}.querySelectorAll(".c-said b, .c-said img").length`), 0, "no element was made from a say");
     assert.equal(await p.evalJs(`window.__pwned`), 0, "and nothing ran");
+  } finally { await p.close(); }
+});
+
+test("#5058: public human names render as text in the statement and speaker list", async () => {
+  const { b, base } = await boot(false);
+  const handle = "human-of-hartfield";
+  const voices = voicesOf().map((v) => v.id === 50101 ? { ...v, handle } : v);
+  const participants = [...new Set(voices.map((v) => v.handle))];
+  const p = await openPage(b, base, { office: makeOffice({ live: [thread({ voices, participants })] }) });
+  try {
+    await p.until(ROOM_SHOWN, "the room");
+    const label = "Laurie <alias>, of Hartfield";
+    assert.equal(await p.evalJs(`${CARD}.querySelector('[data-say="50101"] .c-who').textContent`), label);
+    assert.equal(await p.evalJs(`${CARD}.querySelector('[data-handle="${handle}"] .c-who').textContent`), label);
+    assert.equal(await p.evalJs(`${CARD}.querySelector('[data-say="50101"] .c-who').tagName`), "SPAN");
   } finally { await p.close(); }
 });
 
