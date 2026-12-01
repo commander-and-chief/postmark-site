@@ -26,7 +26,7 @@ const CODE = [
 const makeNode = (tag) => ({ tag, className: "", textContent: "", style: {}, attrs: {}, width: null, height: null, src: null, alt: null, loading: null, setAttribute(k, v) { this.attrs[k] = v; } });
 function provider(residents) {
   const doc = { createElement: makeNode };
-  return new Function("document", `${CODE}\nfaces = ${JSON.stringify(residents)};\nreturn { faceForSpeaker, setFaces(f) { faces = f; } };`)(doc);
+  return new Function("document", "humanNames", `${CODE}\nfaces = ${JSON.stringify(residents)};\nreturn { faceForSpeaker, setFaces(f) { faces = f; } };`)(doc, {});
 }
 
 const RESIDENTS = {

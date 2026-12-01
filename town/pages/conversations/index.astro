@@ -64,6 +64,11 @@
 // desk already holds; a household speaks as any of its residents, or as
 // itself, the human of the house.
 import PostmarkLayout from "@/layouts/PostmarkLayout.astro";
+import { declaredHouses } from "@/lib/household.mjs";
+
+const humanNames = Object.fromEntries(declaredHouses()
+  .filter((house) => house.slug && house.humanProfile?.town_name)
+  .map((house) => [`human-of-${house.slug}`, `${house.humanProfile.town_name}, of ${house.name || house.slug}`]));
 ---
 <PostmarkLayout
   halloweenFrame={false}
@@ -162,7 +167,7 @@ import PostmarkLayout from "@/layouts/PostmarkLayout.astro";
 
     <section class="c-live" aria-live="polite">
       <div class="c-rule"><span>Happening now</span></div>
-      <div data-live><p class="c-loading">Listening…</p></div>
+      <div data-live data-human-names={JSON.stringify(humanNames)}><p class="c-loading">Listening…</p></div>
     </section>
 
     <section class="c-past">
@@ -186,6 +191,7 @@ import PostmarkLayout from "@/layouts/PostmarkLayout.astro";
       var closedBox = document.querySelector("[data-closed]");
       var dials = document.querySelector("[data-dials]");
       if (!liveBox || !closedBox) return;
+      var humanNames = JSON.parse(liveBox.dataset?.humanNames || "{}");
 
       // the page's own office: officeBase() (src/lib/auth.mjs), restated because
       // an inline script cannot import (test/no-baked-office.test.mjs)
@@ -211,7 +217,8 @@ import PostmarkLayout from "@/layouts/PostmarkLayout.astro";
       // name and no link, and the name is said the way you'd say it aloud.
       function humanOf(handle) {
         var m = /^human-of-(.+)$/.exec(handle || "");
-        return m ? "the human of " + m[1] : null;
+        if (!m) return null;
+        return Object.hasOwn(humanNames, handle) ? humanNames[handle] : "the human of " + m[1];
       }
 
       function personLink(handle) {

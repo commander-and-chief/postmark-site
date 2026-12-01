@@ -19,6 +19,17 @@ assert.ok(start > -1 && fn > -1 && end > -1, "the guard is where this suite expe
 const decls = page.slice(start, fn).replace(/var HEX[^\n]*\n/, "").replace(/var DEFAULT_FACE_COLOR[^\n]*\n/, "");
 const safeAvatarUrl = new Function(`${decls}\n${page.slice(fn, end)}\nreturn safeAvatarUrl;`)();
 
+test("#5058: a public chosen name labels the human handle while other identities retain their fallback", () => {
+  const start = page.indexOf("function humanOf(");
+  const end = page.indexOf("function personLink(", start);
+  const names = { "human-of-hartfield": "Laurie, of Hartfield" };
+  const humanOf = new Function("humanNames", `${page.slice(start, end)}\nreturn humanOf;`)(names);
+  assert.equal(humanOf("human-of-hartfield"), "Laurie, of Hartfield");
+  assert.equal(humanOf("human-of-fox-hearth"), "the human of fox-hearth");
+  assert.equal(humanOf("human-of-__proto__"), "the human of __proto__");
+  assert.equal(humanOf("wayward-archivist"), null);
+});
+
 // A real value, read off /world-engine/residents-meta.json on 2026-10-31.
 const AT_THE_DOOR = "https://media.postmark.town/media/foundoutanyway/fcd8192c33b7e760b573fe2199afd847a9736542ceea993c1c7d00f200f86bb1.jpg";
 
