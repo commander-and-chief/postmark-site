@@ -83,7 +83,7 @@ test("THE PAGE'S SOURCE says the law: holdings, the all-sources base, the room l
   assert.match(PAGE, /ρ caps a household's HOLDINGS, not one close's mint/);
   assert.match(PAGE, /max\(0, floor\(ρ × base\) − the holo it\s+\/\/\s+already holds\)/, "the law's formula, in the example's own comment");
   assert.match(PAGE, /const room = Math\.max\(0, ceiling - d\.holo\);/);
-  assert.match(PAGE, /minted: Math\.min\(share, room\)/);
+  assert.match(PAGE, /const minted = Math\.min\(share, room\);/, "the accepted arithmetic: the sized share or the room, whichever is less");
   // no literal rho was added where there was none: the only numeric rho is the pre-existing teaching constant
   assert.deepEqual([...PAGE.matchAll(/\brho\s*=\s*[0-9.]+|const CEILING = [0-9.]+/g)].map((m) => m[0]), ["const CEILING = 0.5"], "the dial's value stays in ECONOMY-DIALS.json");
 });
@@ -94,7 +94,9 @@ test("BOTH GIVERS' DEFINITIONS agree with the holo entry: the reward is holo, on
   const givers = [...PAGE.matchAll(/the givers' mint[\s\S]{0,700}/g)].map((m) => m[0]);
   assert.ok(givers.length >= 2, "the givers' card and the glossary entry are both there");
   for (const g of givers.filter((x) => /payers' side of a close/.test(x))) {
-    assert.match(g, /The reward is holo: one row per receipt the close settles, liquid\s+(like any other stamp)/, "each definition says what the holo entry says");
+    assert.match(g, /The reward is holo: one row per receipt the close settles, liquid\s+like any other stamp\./, "each definition says what the holo entry says, and ends there");
+    // the real holo row names its pot, epoch and receipt (stamp-mint.mjs `holoMintLine`: `pot:<pot> · epoch:<n> · ref: <ref>`), so the page must not say the row has no tag on the pot
+    assert.doesNotMatch(g.slice(0, 520), /no separate tag|without a tag|untagged/i, "no false denial that the row identifies its pot");
   }
   assert.equal(givers.filter((x) => /payers' side of a close/.test(x)).length, 2, "the two occurrences (the givers' section and the glossary) are the ones corrected");
 });
@@ -106,5 +108,36 @@ test("THE RENDERED PAGE says it (built dist-town only): the example's room line,
   assert.match(text, /there is no room: ρ × nothing/, "Dev's case says room, not a one-close cap");
   assert.doesNotMatch(text, /under a cap of/, "the one-close label is gone");
   assert.doesNotMatch(text, /Ordinary stamps, tagged to the pot/i);
-  assert.equal((text.match(/The reward is holo: one row per receipt the close settles, liquid like any other stamp/g) ?? []).length, 2, "both givers' entries");
+  assert.equal((text.match(/The reward is holo: one row per receipt the close settles, liquid like any other stamp\./g) ?? []).length, 2, "both givers' entries");
+  assert.doesNotMatch(text, /no separate tag on the pot/i, "the false clause is gone from the rendered page");
+});
+
+test("WHY A CLOSE MINTED NOTHING is read off the numbers (UI-62 FIX): a giver with history but no room at the holdings ceiling is NOT 'never lived here'; Dev's zero base keeps its own reason; an unsized giver says so", () => {
+  const close = closeAt(0.1);   // the page accepts the live dial: at rho 0.1 the example's own Cleo (base 900, 100 held) has a history and no room
+  const cleo = close({ ...POT, dollars: [{ who: "Cleo", usd: 100, base: 900, holo: 100 }] }).payers[0];
+  assert.deepEqual([cleo.ceiling, cleo.room, cleo.minted, cleo.why], [90, 0, 0, "at-ceiling"], "rho 0.1 × 900 = 90 and 100 are held: no room, a real history, so the reason is the ceiling");
+  const exactly = close({ ...POT, dollars: [{ who: "Cleo", usd: 100, base: 900, holo: 90 }] }).payers[0];
+  assert.deepEqual([exactly.room, exactly.why], [0, "at-ceiling"], "exactly at the ceiling");
+  const dev = closeAt(RHO)({ ...POT, dollars: [{ who: "Dev", usd: 50, base: 0, holo: 0 }] }).payers[0];
+  assert.equal(dev.why, "no-history", "Dev's zero-base teaching case keeps its reason");
+  // a giver the stakes sized nothing for: their own household holds the whole mass
+  const unsized = closeAt(RHO)({ target: 150, stakes: [{ who: "Cleo", amount: 300 }], dollars: [{ who: "Cleo", usd: 150, base: 900, holo: 0 }] }).payers[0];
+  assert.deepEqual([unsized.share, unsized.minted, unsized.why], [0, 0, "unsized"]);
+  // a giver who minted has no reason to give
+  assert.equal(closeAt(RHO)({ ...POT, dollars: [{ who: "Cleo", usd: 100, base: 900, holo: 100 }] }).payers[0].why, null);
+});
+
+test("THE ZERO-RESULT LINE says each reason in the page's template, and never claims 'never lived here' for a payer with a history", () => {
+  const m = /\{p\.why === "at-ceiling"[\s\S]*?\)<\/>\}<\/span>/.exec(PAGE);
+  assert.ok(m, "the zero-result explanation branches on p.why");
+  const atCeiling = /p\.why === "at-ceiling"\s*\?\s*<>([\s\S]*?)<\/>\s*:/.exec(m[0]);
+  assert.ok(atCeiling, "the at-ceiling branch is there");
+  assert.match(atCeiling[1], /ρ × the \{p\.base\}✦ \{p\.who\}'s household has minted here is \{p\.ceiling\}✦, and it already holds \{p\.holo\}✦ of holo, so there is no room left/);
+  assert.doesNotMatch(atCeiling[1], /never lived here/, "a payer with a history is not told they never lived here");
+  assert.match(m[0], /p\.why === "unsized"\s*\?\s*<>\(the stakes sized nothing for \{p\.who\}, so there is nothing to share\)<\/>/);
+  assert.match(m[0], /has never lived here, so there is no room: ρ × nothing/, "the zero-base reason survives for Dev, in its own branch");
+  assert.match(PAGE, /`holo` is the holo it holds\s+\/\/ right now \(current holdings, which the cap is on\)/, "the input comment says what holo is");
+  assert.doesNotMatch(PAGE, /is the part of it that\s+\/\/ is already holo/, "the imprecise 'part of the base' wording is gone");
+  // the dial, fallback and teaching constant are untouched
+  assert.match(PAGE, /const CEILING = 0\.5;\nconst rho = econ \? econ\.rho : CEILING;/);
 });

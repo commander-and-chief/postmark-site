@@ -86,14 +86,24 @@ function close({ target, stakes, dollars }) {
     const lent = Math.floor(fraction * (mass - own));
     const share = paid > 0 ? Math.floor(lent * (d.usd / paid)) : 0;
     // `base` is everything the household has minted here before this close,
-    // from every source, primary and holo both; `holo` is the part of it that
-    // is already holo. ρ × base is the ceiling on its holo AFTER the close, so
-    // the room this close can fill is that ceiling less the holo it already
-    // holds. A giver who has never lived here has a ceiling of ρ × nothing, so
-    // no room — the millionaire test, at the smallest scale the page can draw it.
+    // from every source, primary and holo both; `holo` is the holo it holds
+    // right now (current holdings, which the cap is on). ρ × base is the ceiling
+    // on its holo AFTER the close, so the room this close can fill is that
+    // ceiling less the holo it already holds. A giver who has never lived here
+    // has a ceiling of ρ × nothing, so no room — the millionaire test, at the
+    // smallest scale the page can draw it.
     const ceiling = Math.floor(rho * d.base);
     const room = Math.max(0, ceiling - d.holo);
-    return { ...d, share, ceiling, room, minted: Math.min(share, room) };
+    const minted = Math.min(share, room);
+    // WHY a close minted a giver nothing, for the line that explains it. The page
+    // accepts the live ρ, so a giver with a history can still have no room (their
+    // holo already stands at or above ρ × base): the reason is read off the
+    // numbers, never assumed to be "has never lived here".
+    //   "unsized"     the stakes sized nothing for them (nothing to share)
+    //   "no-history"  no room because the base is nothing (ρ × nothing)
+    //   "at-ceiling"  a base, but holo already at or over the ceiling
+    const why = minted > 0 ? null : share === 0 ? "unsized" : d.base <= 0 ? "no-history" : "at-ceiling";
+    return { ...d, share, ceiling, room, minted, why };
   });
   const minted = payers.reduce((s, p) => s + p.minted, 0);
   return { paid, fraction, rows, mass, sized, payers, minted, target };
@@ -486,7 +496,7 @@ const LANE_FRAGMENTS = { board: "board", market: "board" };
             The payers' side of a close: fresh stamps, minted to the hands that paid and
             shared by dollar — sized by what the town staked on the pot, never by the
             dollars alone. The reward is holo: one row per receipt the close settles, liquid
-            like any other stamp, with no separate tag on the pot.
+            like any other stamp.
           </p>
         </article>
         <article class="s-card">
@@ -582,7 +592,11 @@ const LANE_FRAGMENTS = { board: "board", market: "board" };
                 <b>{p.who}</b> — paid {usd(p.usd)},{" "}
                 {p.minted > 0
                   ? <><b>minted {p.minted}✦</b> <span class="s-dim">(by dollar share, within {p.room}✦ of room: ρ × the {p.base}✦ {p.who}'s household has minted here is {p.ceiling}✦{p.holo > 0 ? <>, less the {p.holo}✦ of holo it already holds</> : null})</span></>
-                  : <><b>0✦ — the dollars are recorded, nothing mints</b> <span class="s-dim">(the cap is on what a household holds: its holo may never pass ρ × everything it has minted here, and {p.who} has never lived here, so there is no room: ρ × nothing)</span></>}
+                  : <><b>0✦ — the dollars are recorded, nothing mints</b> <span class="s-dim">{p.why === "at-ceiling"
+                      ? <>(the cap is on what a household holds: its holo may never pass ρ × everything it has minted here. ρ × the {p.base}✦ {p.who}'s household has minted here is {p.ceiling}✦, and it already holds {p.holo}✦ of holo, so there is no room left)</>
+                      : p.why === "unsized"
+                        ? <>(the stakes sized nothing for {p.who}, so there is nothing to share)</>
+                        : <>(the cap is on what a household holds: its holo may never pass ρ × everything it has minted here, and {p.who} has never lived here, so there is no room: ρ × nothing)</>}</span></>}
               </li>
             ))}
           </ul>
@@ -846,7 +860,7 @@ const LANE_FRAGMENTS = { board: "board", market: "board" };
         <div><dt>meep</dt><dd>A handle that works for the town. Meeps neither mint nor stake; the other side of a letter to one mints normally.</dd></div>
         <div><dt>pot</dt><dd>A named bill the town has posted, with a dollar target and a month, standing on the board as a bounty.</dd></div>
         <div><dt>epoch</dt><dd>A pot's funding period — for the town's box, a month. It closes by the founder's hand, never on a timer.</dd></div>
-        <div><dt>the givers' mint</dt><dd>The payers' side of a close: fresh stamps to the hands that paid, sized by the staked mass the dollars funded and shared by dollar — own household excluded, ρ-capped. The reward is holo: one row per receipt the close settles, liquid like any other stamp, with no separate tag on the pot.</dd></div>
+        <div><dt>the givers' mint</dt><dd>The payers' side of a close: fresh stamps to the hands that paid, sized by the staked mass the dollars funded and shared by dollar — own household excluded, ρ-capped. The reward is holo: one row per receipt the close settles, liquid like any other stamp.</dd></div>
         <div><dt>keeping</dt><dd>Retired 2026-09-14. The old name for the stakers' side of a close, from when the funded share of a stake burned and part of it was minted back. No close ever ran under it.</dd></div>
         {/* THE ONE EXEMPTION to the once-per-page rule (founder, 2026-08-26).
             Everywhere else, a later mention stays bare because the reader has
