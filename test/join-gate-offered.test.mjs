@@ -49,6 +49,23 @@ test("UI-63: a visitor's REAL bare read lists no declare, and the gate still let
   assert.equal(fieldsFor(null, gate.entry), null);
 });
 
+// UI-64 (the main hotfix): the same through the office PROD serves, release/2026-w48.16, whose declaration still takes `card` (the fixture's
+// visitorBareV1W48 and declareCardW48, derived from that tag's source like the rest, not recorded). The gate does not depend on the field names.
+test("UI-64: the office prod serves (w48.16) lists no declare either, and the gate lets the declaration through to its own card's form", () => {
+  const bare = REPLIES.visitorBareV1W48;
+  const offered = collectActions(bare);
+  assert.deepEqual(offered.map((a) => a.action), ["send"], "the index prod's office lists (abbreviated): no declare, no begin");
+  assert.ok(bare.next.some((n) => n.includes('do: "declare"')), "prod's office offers declare in `next`, as a sentence");
+  const act = actForTier(bare.tier);
+  assert.equal(act, "declare");
+  assert.equal(offered.find((a) => a.action === act), undefined, "main's old gate found no index entry here: the no-form card prod shows");
+  const gate = gateFor(act, offered);
+  assert.deepEqual(gate, { pass: true, entry: null });
+  const picked = fieldsFor(REPLIES.declareCardW48, gate.entry);
+  assert.equal(picked?.source, "card");
+  assert.deepEqual(Object.entries(picked.fields).filter(([, f]) => f.required).map(([n]) => n), ["household", "handle", "card"], "prod's own required fields");
+});
+
 test("UI-63: only the offered pair passes without an index entry; every other act, tier or unknown reader still gates", () => {
   assert.deepEqual([...OFFERED_ACTS], ["declare", "begin"], "the office's offered founding acts (OFFERED_ACTS' declare and begin), nothing more");
   const offered = collectActions(REPLIES.visitorBareV1);
