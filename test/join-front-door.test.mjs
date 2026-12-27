@@ -151,3 +151,12 @@ test("UI-82: after the co-sign, the key desk's fresh key comes from the account 
     "the overwrite aside no longer says the desk re-mints only after co-signing");
   assert.ok(!/(^|[.!?]\s+)An overwrite here isn't fatal/m.test(GUIDE), "the overwrite aside promises a re-mint with no co-sign condition again");
 });
+
+// ── the look around is a call the connector takes (postmark#5850) ─────────────
+
+test("postmark#5850: the guide's telling call asks for the v1 read, because the connector's default read refuses telling: true by itself", () => {
+  // CAN FAIL: put back "`world { telling: true }` renders what is around you".
+  assert.match(GUIDE, /`world \{ read_shape: "v1", telling: true \}` tells you in prose what is around you/,
+    "the guide no longer gives the telling as a call that works through the connector");
+  assert.doesNotMatch(GUIDE, /world \{ telling: true \}/, "the guide gives the call that the connector refuses");
+});
