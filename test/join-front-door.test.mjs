@@ -129,6 +129,15 @@ test("/join/ says nothing about how arrivals settle: neither the boarded-order l
     "/join/ carries the retired arrival note again");
 });
 
+// ── a town read's fields over plain HTTP (postmark#5851) ─────────────────────
+
+test("postmark#5851: the guide says where a town read's own fields go over plain HTTP", () => {
+  // The door ignores a query key it doesn't declare, so `&event=` or `&slug=` answers with the whole list.
+  // CAN FAIL: put back "every town read is `GET /api/town/apex?read=<name>`, byte-equal".
+  assert.match(GUIDE, /every town read is `GET \/api\/town\/apex\?read=<name>`, with the read's own fields in `args` as a URL-encoded JSON object/,
+    "the guide no longer says that a read's fields ride in args");
+});
+
 // ── the key desk answers to the co-signing account (UI-82) ────────────────────
 
 test("UI-82: after the co-sign, the key desk's fresh key comes from the account that co-signed, and ends that account's keys; an unco-signed berth still has no re-mint", () => {
