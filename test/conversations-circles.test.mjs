@@ -84,7 +84,10 @@ function serve({ withReader }) {
 }
 
 /** Open the harness. `office(method, pathAndQuery, bodyText)` answers every /api/* request: `{ status, body }`, or "fail" for a network failure. */
-async function openPage(b, base, { hash = "", office, signedIn = false, width = 1000, height = 900 } = {}) {
+// POS-1666: the page draws its rooms without circles unless this browser kept "circles" (pm.conversations.view). The tests above it are about the circles, so
+// a page opens with circles chosen unless a test says otherwise: `view` "flat" chooses without, "none" is a first visit (nothing kept), "keep" leaves what an
+// earlier page of this run kept; `storage: "blocked"` makes every read of localStorage throw (a sandboxed frame, blocked site data).
+async function openPage(b, base, { hash = "", office, signedIn = false, width = 1000, height = 900, view = "circles", storage = null, init = "" } = {}) {
   const { targetId } = await b.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await b.send("Target.attachToTarget", { targetId, flatten: true });
   const S = (m, p) => b.send(m, p, sessionId);
@@ -93,6 +96,11 @@ async function openPage(b, base, { hash = "", office, signedIn = false, width = 
   if (signedIn) await S("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("pm.oauth.token", JSON.stringify({ access_token: "invented-token", obtained: Date.now(), expires_in: 3600 })); window.__pwned = 0;` });
   // CORE-156: a visitor is really signed out. The pages of one run share a browser profile, so a token an earlier signed-in page left for this origin is removed.
   else await S("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.removeItem("pm.oauth.token"); } catch (e) { /* about:blank has none */ } window.__pwned = 0;` });
+  if (view === "circles" || view === "flat") await S("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("pm.conversations.view", ${JSON.stringify(view)}); } catch (e) { /* about:blank has none */ }` });
+  else if (view === "none") await S("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.removeItem("pm.conversations.view"); } catch (e) { /* about:blank has none */ }` });
+  // POS-1726: a test may set up the page before it loads (the full-page tab's mode and hand-over)
+  if (init) await S("Page.addScriptToEvaluateOnNewDocument", { source: init });
+  if (storage === "blocked") await S("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("The operation is insecure.", "SecurityError"); } });` });
   await S("Fetch.enable", { patterns: [{ urlPattern: "*/api/*", requestStage: "Request" }] });
   const calls = [];
   const listener = (m) => {
@@ -124,7 +132,14 @@ async function openPage(b, base, { hash = "", office, signedIn = false, width = 
   const poll = () => evalJs(`history.replaceState(null, "", "#poll-${++polls}"); window.dispatchEvent(new HashChangeEvent("hashchange")); true`);
   // the harness page carries no stylesheet; a test that measures what is DRAWN (a message uncut, a row inside its pane) adds the page's own, read out of the source
   const styled = () => evalJs(`(() => { const s = document.createElement("style"); s.textContent = ${JSON.stringify(STYLE)}; document.head.appendChild(s); document.body.style.margin = "0"; return true; })()`);
-  return { evalJs, until, calls, tick, poll, styled, close: async () => { b.listeners.splice(b.listeners.indexOf(listener), 1); await b.send("Target.closeTarget", { targetId }).catch(() => {}); } };
+  // POS-1666: a REAL key, as the browser's input pipeline delivers it (focus moves on Tab; a focused button acts on Enter and Space)
+  const key = async (k, mods = 0) => {
+    const codes = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9, ""], " ": ["Space", 32, " "] };
+    const [code, vk, text] = codes[k];
+    await S("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: text || undefined, modifiers: mods });
+    await S("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers: mods });
+  };
+  return { evalJs, until, calls, tick, poll, styled, key, close: async () => { b.listeners.splice(b.listeners.indexOf(listener), 1); await b.send("Target.closeTarget", { targetId }).catch(() => {}); } };
 }
 
 // ── the invented office (the CORE-70 worked example; INVENTED speech) ──────────────────────────────────────────────────────
@@ -155,6 +170,8 @@ function makeOffice(state) {
   return (method, path, body) => {
     if (state.down) return "fail";
     if (path.startsWith("/world/conversations?closed=")) return { status: 200, body: conversations(state.live, state.closed ?? []) };
+    // POS-1726: the office's opt-in room read of earlier lines (POS-1232), when a test gives one: { status, body } or "fail"
+    if (path.startsWith("/world/conversations?room=") && /[?&]room_voices=1/.test(path)) { const b = /[?&]voices_before=(\d+)/.exec(path); state.voiceReads = (state.voiceReads ?? []).concat(b ? b[1] : null); return state.roomVoices ? state.roomVoices(b ? b[1] : null) : { status: 404, body: { error: "bounce", code: 404 } }; }
     if (path.startsWith("/world/conversations?room=")) return state.room ? { status: 200, body: state.room(decodeURIComponent(path.split("room=")[1])) } : { status: 404, body: { error: "bounce", code: 404 } };
     let m;
     if ((m = /^\/world\/conversations\?circle=(\d+)(?:&after=(\d+))?$/.exec(path))) {
@@ -288,7 +305,7 @@ test("UI-42 · AGO: each message says how long ago it was said (its exact UTC ti
     assert.equal(drawn[50107].text, "2 days ago", "two days old");
     assert.doesNotMatch(drawn[50101].text, /ago|\d{2}:\d{2}Z/, "twenty days old: its date, not an age and NOT a clock");
     // Darko's narrowing: the room's began and latest keep their UTC clock
-    assert.match(await p.evalJs(`${CARD}.querySelector("[data-c-latest]").textContent`), /^latest 2026-11-14 20:14Z$/, "the card's latest is unchanged");
+    assert.match(await p.evalJs(`${CARD}.querySelector("[data-c-latest]").textContent`), /^latest 14 Nov( 2026)?, 20:14 UTC$/, "the card's latest is unchanged");   // (POS-1726 row 7 words; until 2026-12-19 "latest 2026-11-14 20:14Z")
     // THE TICK, in place: three minutes later by the page's clock, the same <time> element reads three minutes older, and the row is the same element too.
     // The page's minute timer and a tab coming back both call the same agoTick; the tab coming back is the one a test can fire without waiting a minute.
     await p.evalJs(`(() => { window.__row = ${CARD}.querySelector('.c-voice[data-say="50114"]'); window.__time = window.__row.querySelector("time.c-ago"); const real = Date.now.bind(Date); Date.now = () => real() + 3 * 60_000; document.dispatchEvent(new Event("visibilitychange")); return true; })()`);
@@ -451,10 +468,12 @@ test("B · N NEW: a reply that lands in a folded circle is counted and offered a
     const before = p.calls.length;
     await press(p, `${CARD}.querySelector('[data-new="s50101"]')`);
     // Emily: "clicking on "1 New" item in a circle doesn't actually open the reply." Now it does.
+    // (POS-1666: "inside the window" allows the pane's own 1px, as "inside its pane" does: scrollIntoView sets the row's bottom ON the window's edge, and
+    // since the updates line wraps at 390 (the view choice beside Pause) that edge lands at 844.42 of 844, a fraction of layout, not a row off screen)
     const seen = await p.evalJs(`(() => {
       const row = ${CARD}.querySelector('.c-voice[data-say="50120"]'); if (!row) return null;
       const pane = ${CARD}.querySelector(".c-voices").getBoundingClientRect(), r = row.getBoundingClientRect();
-      return { said: row.querySelector(".c-said").textContent, isNew: row.classList.contains("is-new"), inPane: r.top >= pane.top - 1 && r.bottom <= pane.bottom + 1, inWindow: r.top >= 0 && r.bottom <= window.innerHeight,
+      return { said: row.querySelector(".c-said").textContent, isNew: row.classList.contains("is-new"), inPane: r.top >= pane.top - 1 && r.bottom <= pane.bottom + 1, inWindow: r.top >= -1 && r.bottom <= window.innerHeight + 1,
         under: row.parentElement.parentElement.previousElementSibling.dataset.say, open: ${FOLD(50101)}.getAttribute("aria-expanded"), chip: ${CARD}.querySelectorAll("[data-new]").length, scrolled: ${CARD}.querySelector(".c-voices").scrollTop };
     })()`);
     assert.ok(seen, "after the press the new reply IS on the page");
@@ -497,17 +516,20 @@ test("B · READS: a page of rooms asks the office for the LIST and nothing else:
     await p.until(`document.querySelectorAll(".c-thread .c-voices .c-voice").length >= 12`, "four rooms, drawn");
     await new Promise((ok) => setTimeout(ok, 1200));     // long enough for any read a card would make on load (the old page mounted live cards at once)
     assert.deepEqual(findReads(p), [], "on load: not one ?room= or ?circle= read (four rooms on the page)");
-    assert.deepEqual([...new Set(p.calls.map((c) => c.path))], ["/world/conversations?closed=40"], "the office was asked for the list, and only the list");
+    // POS-1522: the page first asks whether the list changed (GET /world/conversations/version); this invented office has no such read (a 404), so the page asks once and polls the list as before
+    assert.deepEqual([...new Set(p.calls.map((c) => c.path))], ["/world/conversations/version", "/world/conversations?closed=40"], "the office was asked whether the list changed and for the list, and nothing else");
     // every circle of every room, opened, folded and opened again
     const pressed = await p.evalJs(`(() => { let n = 0; for (let round = 0; round < 3; round++) for (const [room, fold] of [...document.querySelectorAll(".c-thread button.c-fold[data-fold]")].map((f) => [f.closest(".c-thread").dataset.thread, f.dataset.fold])) { document.querySelector('.c-thread[data-thread="' + room + '"] [data-fold="' + fold + '"]').click(); n++; } return n; })()`);
     assert.equal(pressed, 24, "control: 8 circles (2 in each of 4 rooms) were each pressed three times");
     assert.equal(await p.evalJs(`document.querySelectorAll(".c-thread .c-voices .c-voice").length`), 4 * FLAT.length, "and every statement of all four rooms is on the page");
     await new Promise((ok) => setTimeout(ok, 500));
     assert.deepEqual(findReads(p), [], "at most one read per circle press was allowed; a press costs NONE");
-    assert.deepEqual([...new Set(p.calls.map((c) => c.path))], ["/world/conversations?closed=40"], "still only the list");
-    // CONTROL: this instrument does see such a read when one is made (a message's Open is the one-conversation view, which asks the office about that circle)
-    await press(p, `${CARD}.querySelector('a[data-circle-open="50101"]')`);
-    await p.until(`location.hash === "#circle-50101"`, "Open is the circle's own link");
+    assert.deepEqual([...new Set(p.calls.map((c) => c.path))], ["/world/conversations/version", "/world/conversations?closed=40"], "still only those two");
+    assert.equal(p.calls.filter((c) => c.path === "/world/conversations/version").length, 1, "and an office without the version read is asked for it once, not at every poll");
+    // CONTROL: this instrument does see such a read when one is made (the circle's own link is the one-conversation view, which asks the office about that
+    // circle). (POS-1726: a message's Open now opens that view in a NEW TAB, in its full-page mode, so the in-page address is followed here instead)
+    await p.evalJs(`location.hash = "#circle-50101"; true`);
+    await p.until(`location.hash === "#circle-50101"`, "the circle's own link");
     for (const t0 = Date.now(); Date.now() - t0 < 5000 && !findReads(p).length;) await new Promise((ok) => setTimeout(ok, 80));
     assert.ok(findReads(p).includes("/world/conversations?circle=50101"), "control: a ?circle= read is recorded when the page makes one");
   } finally { await p.close(); }
@@ -523,8 +545,9 @@ test("B · REPLY AND OPEN stay: a signed-in reader has Reply on every message (i
     assert.equal(await out.evalJs(`${ROWS}.length`), FLAT.length, "control: every message is on the page");
     assert.equal(await out.evalJs(`document.querySelectorAll("[data-reply]").length`), 0, "no Reply for a visitor who is not signed in");
     // Open: only the way to link to or share one circle; a plain link with the circle's own address
-    assert.deepEqual(await out.evalJs(`[...${CARD}.querySelectorAll("a[data-circle-open]")].map((a) => [a.dataset.circleOpen, a.getAttribute("href"), a.textContent, a.closest(".c-voice").dataset.say])`),
-      OPENERS.map((id) => [String(id), `#circle-${id}`, "Open", String(id)]), "Open sits on each opening message, as a link to that circle's own view");
+    // (POS-1726: Open is an icon now; it is matched by its name, the aria-label, "Open <speaker>'s conversation on its own")
+    assert.deepEqual(await out.evalJs(`[...${CARD}.querySelectorAll("a[data-circle-open]")].map((a) => [a.dataset.circleOpen, a.getAttribute("href"), a.getAttribute("aria-label").split(" ")[0], a.closest(".c-voice").dataset.say])`),
+      OPENERS.map((id) => [String(id), `/conversations/?room=${encodeURIComponent(ROOM)}&full=1#circle-${id}`, "Open", String(id)]), "Open sits on each opening message, as a link to that circle in its room's tab (since POS-1726)");
   } finally { await out.close(); }
   const inn = await openPage(b, base, { office: makeOffice(state), signedIn: true });
   try {
@@ -588,7 +611,9 @@ test("B · THE POLL DOES NOT DISTURB A READER: a poll that moved nothing redraws
   } finally { await p.close(); }
 });
 
-test(`B · A ROOM LONGER THAN ITS READ (${readerNote}): the card says how many statements the room holds and how many are here; listing its conversations costs ONE read, on the press, and none on any poll after it, however the room moves (never twice, never while the office is not answering); a room of older talk says there is nothing to open`, async () => {
+test(`B · A ROOM LONGER THAN ITS READ: the card says in one plain sentence how many statements the room holds and how many are here, with the earlier messages' one button; no reader in the card, nothing read on any poll; a room of older talk says there is nothing to open`, async () => {
+  // (POS-1726, Darko of the button that stood here until 2026-12-19: "I also still hate 'Show this room's earlier conversations'. I don't understand what
+  // it's for or how to use it." Until then this test pressed it and held that it mounted the World's reader in the card with ONE ?room= read.)
   const { b, base } = await boot(true);
   const long = () => thread({ voice_count: 94, voices_earlier: { remaining: 80, before_ms: 1794686460000, before: "2026-11-14T20:01:00.000Z", note: "pass voices_before=1794686460000 for the 80 before these" } });
   const state = { live: [long()], room: (id) => roomFind(id) };
@@ -597,79 +622,35 @@ test(`B · A ROOM LONGER THAN ITS READ (${readerNote}): the card says how many s
     await p.until(ROOM_SHOWN, "the room");
     await p.until(`!!${CARD}.querySelector("[data-room-earlier-words]")`, "the room says it is longer than its read");
     assert.deepEqual(await p.evalJs(SAYS), OPENERS, "the lines the read carries are drawn as any room's are");
-    await p.until(`!!${CARD}.querySelector("[data-room-earlier-show]")`, "the way to the earlier conversations");
-    // the card says plainly what it holds, what is here, and what the button does
-    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").textContent`), "This room holds 94 statements. The newest 14 are shown below in full. The 80 said before them are not shown on this page; the button lists this room's conversations by their first line.");
-    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-show]").textContent`), "List this room's conversations");
-    if (!HAS_READER) return;                    // a pinned World that predates the reader: the last part below (the reader withheld on purpose) is what holds
-    await new Promise((ok) => setTimeout(ok, 600));
-    assert.deepEqual(findReads(p), [], "nothing was read for it on load");
-    // two presses at once: ONE read
-    await p.evalJs(`(() => { const b = ${CARD}.querySelector("[data-room-earlier-show]"); b.click(); b.click(); b.dispatchEvent(new MouseEvent("click", { bubbles: true })); return true; })()`);
-    await p.until(`${CARD}.querySelector("[data-circle-reader]")?.dataset.state === "room"`, "the World's reader lists the room's conversations");
-    assert.deepEqual(findReads(p), [`/world/conversations?room=${ROOM}`], "ONE ?room= read for three presses");
-    assert.deepEqual(await p.evalJs(`[...${CARD}.querySelectorAll("[data-circle-reader] [data-circle-stub]")].map((s) => Number(s.dataset.circle))`), OPENERS, "the room's conversations, in the office's start order (the reader's own list)");
-    assert.equal(await p.evalJs(`${CARD}.querySelectorAll("[data-room-earlier-show]").length`), 0, "the button is spent");
-    assert.equal(await p.evalJs(`${CARD}.querySelectorAll(".cr-head").length`), 0, "the reader repeats no header (the card owns it)");
-    assert.deepEqual(await p.evalJs(SAYS), OPENERS, "and the room's own messages are still drawn whole beside it");
-    // ONE READ MEANS ONE: the room keeps talking, and several real polls answer after the mount (until CORE-156's review the page re-read ?room= on
-    // every poll that moved a room whose reader was mounted). The list is read each time; the room is never read again.
+    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").textContent`), "This room holds 94 statements. The newest 14 are shown here; the 80 said before them are not shown yet.");
+    // (the earlier MESSAGES, loaded in place, are offered by one button: the "EARLIER MESSAGES" tests below; until that change no button stood here)
+    assert.equal(await p.evalJs(`${CARD}.querySelectorAll("[data-circle-reader], [data-circles-host]").length`), 0, "no reader in the card");
+    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-more]")?.textContent`), "Show 80 earlier messages", "one button, for the earlier messages");
+    // the room keeps talking, and several real polls answer: the list is read each time, the room never
     const listReads = () => p.calls.filter((c) => c.path.startsWith("/world/conversations?closed=")).length;
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 2; i++) {
       const before = listReads();
       const said = { handle: "noe", standing: "resident", said: `An invented new opening message, number ${i}.`, at: `2026-11-14T20:3${i}:00.000Z`, at_ms: 1794688200000 + i * 60000, id: 50130 + i, circle: 50130 + i };
       state.live = [{ ...long(), voice_count: 94 + i, latest: said.at, voices: [...voicesOf(), ...Array.from({ length: i }, (_, k) => ({ ...said, id: 50131 + k, circle: 50131 + k, said: `An invented new opening message, number ${k + 1}.` }))] }];
       await p.poll();
       for (const t0 = Date.now(); Date.now() - t0 < 9000 && listReads() === before;) await new Promise((ok) => setTimeout(ok, 60));
       await p.until(`${CARD}.querySelector("[data-c-count]").textContent === "${94 + i} statements"`, `poll ${i} moved the room`);
-      await new Promise((ok) => setTimeout(ok, 400));
     }
-    assert.equal(await p.evalJs(`${ROWS}.length`), 3 + 3, "control: the room moved three times, and its own pane took each new message");
-    assert.deepEqual(findReads(p), [`/world/conversations?room=${ROOM}`], "three polls that each moved the room: still ONE ?room= read, the press's, and no ?circle=");
+    assert.deepEqual(findReads(p), [], "no ?room= and no ?circle= read, however the room moves");
   } finally { await p.close(); }
-  // the office is not answering: the press asks it nothing more, and says so
-  const down = { live: [long()], room: (id) => roomFind(id) };
-  const q = await openPage(b, base, { office: makeOffice(down) });
-  try {
-    if (!HAS_READER) return;
-    await q.until(`!!${CARD}?.querySelector("[data-room-earlier-show]")`, "the button");
-    down.down = true;
-    await q.poll();
-    await q.until(`!!document.querySelector("[data-live] [data-office-down]")`, "the page is waiting out a failed read");
-    const asked = q.calls.length;
-    await press(q, `${CARD}.querySelector("[data-room-earlier-show]")`);
-    await new Promise((ok) => setTimeout(ok, 400));
-    assert.match(await q.evalJs(`${CARD}.querySelector("[data-room-earlier-note]").textContent`), /isn't answering just now/);
-    assert.equal(q.calls.length, asked, "no ask was made while the page is backing off");
-    assert.equal(await q.evalJs(`${CARD}.querySelector("[data-circle-reader]")`), null);
-  } finally { await q.close(); }
-  // A ROOM OF OLDER TALK (its lines carry no id): the World's reader lists CONVERSATIONS, and such a room has none to list, so there is NO button that
-  // could show nothing; the card still says what it holds. (Darko on dev, 2026-11-22 19:02 EST, of a 1,992-statement room of this kind: "a gigantic block
-  // … that I can't interact with": its one button led to "We couldn't read this".)
+  // A ROOM OF OLDER TALK (its lines carry no id): the card still says what it holds, and that nothing in it opens
   const oldTalk = () => thread({ voice_count: 1992, voices: voicesOf().map(({ id, reply_to, circle, ...v }) => v), voices_earlier: { remaining: 1978, before_ms: 1794686460000, before: "2026-11-14T20:01:00.000Z", note: "pass voices_before" } });
   const o = await openPage(b, base, { office: makeOffice({ live: [oldTalk()], room: (id) => roomFind(id) }), signedIn: true });
   try {
     await o.until(ROOM_SHOWN, "the room");
     await o.until(SAY, "the speak box (so the page's module, and with it the reader's hook, has loaded)");
-    await o.poll();
-    await new Promise((ok) => setTimeout(ok, 700));
-    assert.equal(await o.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").textContent`), "This room holds 1992 statements. The newest 14 are shown below in full. The 1978 said before them are not shown on this page. The messages in this room can't be replied to, so there is nothing here to open, fold or answer.",
+    await o.until(`!!${CARD}.querySelector("[data-room-earlier-words]")`, "the sentence");
+    assert.equal(await o.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").textContent`), "This room holds 1992 statements. The newest 14 are shown here. The 1978 said before them are not shown on this page. The messages in this room can't be replied to, so there is nothing here to open, fold or answer.",
       "the card says in one plain line that nothing in it opens, so nobody presses at nothing");
-    assert.equal(await o.evalJs(`${CARD}.querySelectorAll("[data-fold], [data-circle-open], [data-reply]").length`), 0, "and indeed nothing in it opens, folds or takes a reply, signed in or not");
-    assert.equal(await o.evalJs(`${CARD}.querySelectorAll("[data-room-earlier-show]").length`), 0, "no button that could only fail");
+    assert.equal(await o.evalJs(`${CARD}.querySelectorAll("[data-fold], [data-circle-open], [data-reply], [data-room-earlier] button").length`), 0, "and indeed nothing in it opens, folds or takes a reply, signed in or not");
     assert.equal(await o.evalJs(`${ROWS}.length`), 14, "its lines are all there, whole, in order (plain lines: nothing to fold)");
     assert.deepEqual(findReads(o), [], "and nothing was read for it");
   } finally { await o.close(); }
-  // THE READER WITHHELD (a pinned World that predates it): the press says so, and asks the office nothing
-  const bare = await boot(false);
-  const n = await openPage(bare.b, bare.base, { office: makeOffice({ live: [long()], room: (id) => roomFind(id) }) });
-  try {
-    await n.until(`!!${CARD}?.querySelector("[data-room-earlier-show]")`, "the button");
-    await press(n, `${CARD}.querySelector("[data-room-earlier-show]")`);
-    await n.until(`/isn't available on this page/.test(${CARD}.querySelector("[data-room-earlier-note]")?.textContent ?? "")`, "the page says the reader is not here");
-    assert.equal(await n.evalJs(`${CARD}.querySelectorAll("[data-room-earlier-show]").length`), 0);
-    assert.deepEqual(findReads(n), [], "no read was made for a reader that is not there");
-  } finally { await n.close(); }
 });
 
 // Darko on dev, 2026-11-22 19:02 EST: "I see a gigantic block for the evening lantern, the harbor reach, with 1,992 statements that I can't interact with."
@@ -779,10 +760,11 @@ test(`ONE CONVERSATION · ASKS (${readerNote}): arriving asks the office for the
   const q = await openPage(b, base, { office: makeOffice({ live: [thread()], room: (id) => roomFind(id) }) });
   try {
     await q.until(ROOM_SHOWN, "the room");
-    await press(q, `${CARD}.querySelector('a[data-circle-open="50107"]')`);
+    // (POS-1726: Open opens this view in a new tab; its address, followed in place here, is what that tab arrives at)
+    await q.evalJs(`location.hash = "#circle-50107"; true`);
     await q.until(SELECTED_READY, "the one conversation");
     await new Promise((ok) => setTimeout(ok, 600));
-    assert.deepEqual(q.calls.map((c) => c.path).filter((x) => /[?&](circle|room)=/.test(x)), ["/world/conversations?circle=50107"], "Open: ONE ask");
+    assert.deepEqual(q.calls.map((c) => c.path).filter((x) => /[?&](circle|room)=/.test(x)), ["/world/conversations?circle=50107"], "the circle's own view: ONE ask");
   } finally { await q.close(); }
 });
 
@@ -1102,9 +1084,11 @@ test(`ONE CONVERSATION (${readerNote}): a card's Open goes to that conversation'
     // CORE-156: the card's "Open" is the page's own link on the opening message (until then it was the reader's button in the card)
     await p.until(ROOM_SHOWN, "the room on the card");
     await p.until(SAY, "the speak box");
-    assert.equal(await p.evalJs(`document.querySelector('[data-circle-open="50101"]').matches('.c-voice[data-say="50101"] a[href="#circle-50101"]')`), true, "Open is a link on the opening message itself");
-    await p.evalJs(`document.querySelector('[data-circle-open="50101"]').click(); true`);
-    await p.until(`location.hash === "#circle-50101"`, "Open is the circle link");
+    // (POS-1726, Darko: "both Open Room and Open should A) open in a new tab": until 2026-12-19 Open was the in-page #circle- link; it is now that view's
+    // full-page address, in a new tab, and the in-page address is followed here)
+    assert.equal(await p.evalJs(`document.querySelector('[data-circle-open="50101"]').matches('.c-voice[data-say="50101"] a[href="/conversations/?room=${encodeURIComponent(ROOM)}&full=1#circle-50101"][target="_blank"]')`), true, "Open is a link on the opening message itself, to a new tab");
+    await p.evalJs(`location.hash = "#circle-50101"; true`);
+    await p.until(`location.hash === "#circle-50101"`, "the circle link");
     await p.until(SELECTED_READY, "the one-conversation view");
     await p.until(`!!${SELECTED}.querySelector('[data-thread="t-50101"] > [data-thread-dot]')`, "the opener's thread");
     await p.evalJs(`${SELECTED}.querySelector('[data-thread="t-50101"] > [data-thread-dot]').click(); true`);
@@ -1233,8 +1217,10 @@ test("CORE-128: a card's metadata is ONE group above the talk (counts, began, la
     const meta = await p.evalJs(`(() => { const c = ${CARD}; const m = c.querySelector(".c-meta"); return { text: m.textContent.replace(/\\s+/g, " ").trim(), order: [...c.children].map((e) => e.className.split(" ")[0]).slice(0, 4), live: c.querySelectorAll(".c-chip.live").length, groups: c.querySelectorAll(".c-meta").length, whole: c.textContent }; })()`);
     assert.match(meta.text, /14 statements/);
     assert.match(meta.text, /4 speakers/);
-    assert.match(meta.text, /began 2026-11-14 20:01Z/);
-    assert.match(meta.text, /latest 2026-11-14 20:14Z/);
+    // (POS-1726 row 7: the same dates and UTC clock in words; until 2026-12-19 "began 2026-11-14 20:01Z", and the grid numbers led the line)
+    assert.match(meta.text, /began 14 Nov( 2026)?, 20:01 UTC/);
+    assert.match(meta.text, /latest 14 Nov( 2026)?, 20:14 UTC/);
+    assert.doesNotMatch(meta.text, /\b0,0\b/, "the grid numbers (this room's 0,0) are the place link's title now, not the card's words");
     assert.doesNotMatch(meta.whole.split("There is")[0], /\blast \d+[smhd] ago\b|\bjust now\b/, "no relative 'last … ago / now' narration in the card's metadata");
     assert.deepEqual(meta.order.slice(0, 3), ["c-thread-head", "c-meta", "c-people"], "title/live, then the metadata, then the speakers, all above the talk");
     assert.equal(meta.live, 1, "the live mark once");
@@ -1258,7 +1244,7 @@ test("CORE-128: a card's metadata is ONE group above the talk (counts, began, la
     // a poll with new talk moves the numbers in place and does not rebuild the speakers
     state.live = [{ ...withHuman, voice_count: 15, latest: "2026-11-14T20:16:00.000Z" }];
     await p.tick();
-    await p.until(`${CARD}.querySelector("[data-c-count]").textContent === "15 statements" && ${CARD}.querySelector("[data-c-latest]").textContent === "latest 2026-11-14 20:16Z"`, "the numbers moved in place");
+    await p.until(`${CARD}.querySelector("[data-c-count]").textContent === "15 statements" && /^latest 14 Nov( 2026)?, 20:16 UTC$/.test(${CARD}.querySelector("[data-c-latest]").textContent)`, "the numbers moved in place");
     assert.equal(await p.evalJs(`${CARD}.querySelector(".c-person a.c-who") === window.__link`), true, "the speakers were not rebuilt by the poll");
   } finally { RESIDENTS_META = null; RESIDENTS_META_DELAY_MS = 0; await p.close(); }
 });
@@ -1287,7 +1273,7 @@ test(`CORE-128 (${readerNote}): the host owns the room's header (none repeated i
     // an opened circle: every statement, replies included. CORE-117: a statement's "Open" goes to that conversation's OWN view (the #circle- link: the one-conversation view),
     // so the opened circle is read THERE, in the page's one selected card, wearing the same provider the lists do
     const picked = `[...${SELECTED}.querySelectorAll("[data-circle-reader] .cr-head-line")]`;
-    await p.evalJs(`document.querySelector('[data-circle-open="50101"]').click(); true`);
+    await p.evalJs(`location.hash = "#circle-50101"; true`);          // (POS-1726: Open itself now opens a new tab; its view is followed in place here)
     await p.until(SELECTED_READY, "the circle opened (in the one-conversation view)");
     // the visitor opens every folded thread (the replies), as the FALSIFIER test does, until none is folded
     for (let i = 0; i < 20; i++) {
@@ -1318,6 +1304,489 @@ test("the header no longer says a conversation closes after five quiet minutes, 
 // CORE-144 (Wright 2026-11-20 23:59Z): a Chrome that never reports its DevTools URL must FAIL the launch with that real error, promptly, and leave nothing
 // behind. The launcher's child is detached with a piped stderr; before the fix the timeout rejected and left both alive, so the file never exited (CI held
 // open until cancelled). The "browser" here is a shell script that records its pid and sleeps, so no Chrome is needed and the real 20 s limit is not waited out.
+// ── POS-1666: with circles or without them, in a real browser ──
+// Darko, 2026-12-15: "a toggle or option you can set to just view conversations either with or without circles". Jetto settled the first view WITHOUT circles;
+// one choice beside Pause covers Happening now, Gone quiet and the pinned card, kept in this browser. The pure rules are test/room-drawing.test.mjs's.
+const VIEW_BTN = `document.querySelector("[data-view-toggle]")`;
+const PANE = `${CARD}.querySelector(".c-voices")`;
+const ROW_OF = (id) => `${CARD}.querySelector('.c-voice[data-say="${id}"]')`;
+const MARKER = (id) => `${ROW_OF(id)}.querySelector(".c-reply-to")`;
+const UPDATES_SHOWN = `!document.querySelector("[data-updates]").hidden`;
+
+test("POS-1666 · WITHOUT CIRCLES FIRST, and a REAL KEYBOARD turns the circles on and off: the same card, the same data, nothing read", async () => {
+  const { b, base } = await boot(false);
+  const p = await openPage(b, base, { office: makeOffice({ live: [thread()] }), view: "none", width: 1440, height: 900 });
+  try {
+    await p.until(ROOM_SHOWN, "the room"); await p.styled();
+    await p.until(UPDATES_SHOWN, "the updates line, with Pause and the choice");
+    assert.equal(await p.evalJs(`${PANE}.dataset.view`), "flat", "a first visit (nothing kept): without circles");
+    assert.deepEqual(await p.evalJs(SAYS), FLAT.map((l) => l.id), "every line, in the order said");
+    assert.deepEqual(await p.evalJs(`${ROWS}.map((r) => r.querySelector(".c-said").textContent)`), FLAT.map((l) => l.said), "each one whole");
+    assert.equal(await p.evalJs(`${CARD}.querySelectorAll("button.c-fold, [data-new], .c-ring, ol.c-kids").length`), 0, "no fold, no ring, no 'N new'");
+    assert.deepEqual(await p.evalJs(`${ROWS}.filter((r) => r.querySelector(".c-reply-to")).map((r) => [Number(r.dataset.say), r.querySelector(".c-reply-to").dataset.parent])`),
+      FLAT.filter((l) => l.reply_to).map((l) => [l.id, `s${l.reply_to}`]), "a reply says whom it answers: its served reply_to, and only that");
+    assert.deepEqual(await p.evalJs(`${ROWS}.filter((r) => r.querySelector("[data-circle-open]")).map((r) => Number(r.dataset.say))`), OPENERS, "Open stays on the lines that start a circle");
+    assert.deepEqual(await p.evalJs(`[${VIEW_BTN}.tagName, ${VIEW_BTN}.textContent, ${VIEW_BTN}.getAttribute("aria-pressed")]`), ["BUTTON", "Show circles", "false"]);
+    await p.evalJs(`${CARD}.__pos1666 = "the same node"; true`);
+    const reads = findReads(p).length, data = await p.evalJs(`JSON.stringify(${CARD}.__t)`);
+    // the keyboard: one Shift+Tab back from Pause is the choice; Space presses it
+    await p.evalJs(`document.querySelector("[data-pause]").focus(); true`);
+    await p.key("Tab", 8);
+    assert.equal(await p.evalJs(`document.activeElement === ${VIEW_BTN}`), true, "the choice is a tab stop, beside Pause");
+    await p.key(" ");
+    await p.until(`${PANE}.dataset.view === "circles"`, "the circles, on Space");
+    assert.equal(await p.evalJs(`${VIEW_BTN}.getAttribute("aria-pressed")`), "true");
+    assert.deepEqual(await p.evalJs(SAYS), OPENERS, "with circles: the opening messages, as B draws them");
+    assert.deepEqual(await p.evalJs(`[...${CARD}.querySelectorAll("button.c-fold")].map((b) => b.textContent)`), ["9 replies", "2 replies"]);
+    assert.equal(await p.evalJs(`${CARD}.querySelectorAll(".c-reply-to").length`), 0, "the circle says whom a reply answers: no marker");
+    assert.equal(await p.evalJs(`${CARD}.__pos1666`), "the same node", "the same card, redrawn in place");
+    assert.equal(await p.evalJs(`JSON.stringify(${CARD}.__t)`), data, "from the same room data");
+    assert.equal(await p.evalJs(`localStorage.getItem("pm.conversations.view")`), "circles", "kept in this browser");
+    assert.equal(await p.evalJs(`document.activeElement === ${VIEW_BTN}`), true, "focus stays on the choice");
+    await p.key("Enter");
+    await p.until(`${PANE}.dataset.view === "flat"`, "without circles again, on Enter");
+    assert.equal(await p.evalJs(`${VIEW_BTN}.getAttribute("aria-pressed")`), "false");
+    assert.equal(await p.evalJs(`localStorage.getItem("pm.conversations.view")`), "flat");
+    assert.equal(findReads(p).length, reads, "the office was asked nothing for any of it");
+  } finally { await p.close(); }
+});
+
+// POS-1726, Darko: "we need a circles toggle for the room page … like the SHOW CIRCLES button", then "make it use the same code, just scoped to the room".
+// A room's full-page tab (its <head> script's mode, set here when the parser makes <html>) is this page scoped to the room, so its "Show circles" is the
+// page's own: the same button, the same one choice, and a press redraws the room's card from the lines the page holds, nothing read.
+const TAB_INIT = `const mode = () => document.documentElement.classList.add("c-full");
+  if (document.documentElement) mode(); else { const mo = new MutationObserver(() => { if (document.documentElement) { mo.disconnect(); mode(); } }); mo.observe(document, { childList: true }); }`;
+test("POS-1726 · A ROOM'S TAB carries the page's own 'Show circles': the one choice, the room's card redrawn from the lines the page holds, nothing read", async () => {
+  const { b, base } = await boot(false);
+  const p = await openPage(b, base, { office: makeOffice({ live: [thread()] }), view: "flat", width: 1200, height: 800, hash: `?room=${encodeURIComponent(ROOM)}&full=1`, init: TAB_INIT });
+  try {
+    await p.until(`${ROWS}.length === ${FLAT.length}`, "the room's card in its tab, without circles (the saved choice)");
+    await p.until(UPDATES_SHOWN, "the page's own bar, with Pause and the choice");
+    await p.styled();
+    assert.equal(await p.evalJs(`getComputedStyle(${VIEW_BTN}).display !== "none" && ${VIEW_BTN}.textContent === "Show circles" && ${VIEW_BTN}.getAttribute("aria-pressed") === "false"`), true, "the page's own button, shown in the tab");
+    const before = p.calls.length;
+    await p.evalJs(`${VIEW_BTN}.click(); true`);
+    await p.until(`${PANE}.dataset.view === "circles"`, "the room redrawn with its circles");
+    assert.deepEqual(await p.evalJs(SAYS), OPENERS, "the opening messages, as B draws them");
+    assert.equal(await p.evalJs(`localStorage.getItem("pm.conversations.view")`), "circles", "the one key the main page and the event pages share");
+    await p.evalJs(`${VIEW_BTN}.click(); true`);
+    await p.until(`${PANE}.dataset.view === "flat"`, "and off again");
+    assert.deepEqual(p.calls.slice(before).map((c) => c.path).filter((x) => !/closed=/.test(x)), [], "the presses asked the office nothing");
+  } finally { await p.close(); }
+});
+
+test("POS-1666 · A MARKER NEVER WIDENS ITS NAMES' CELL: a longer name widens its own row's column, as ever; the marker under it takes the width it finds", async () => {
+  const { b, base } = await boot(false);
+  // a house's human with a caption wider than the names' 8.5rem floor and short of its 14rem cap (so the column is sized by what it holds), answering pica, and
+  // pica answering them: both kinds of byline cell, a human's and a resident's, each with its marker
+  const human = { handle: "human-of-tern-hollow", standing: "human", speaker: "Rowan, of Tern Hollow", said: "An invented answer from a house's human.", at: "2026-11-14T20:15:00.000Z", at_ms: 1794687300000, id: 50130, reply_to: 50101, circle: 50101 };
+  const back = { handle: "pica", standing: "resident", said: "An invented answer back.", at: "2026-11-14T20:16:00.000Z", at_ms: 1794687360000, id: 50131, reply_to: 50130, circle: 50101 };
+  const p = await openPage(b, base, { office: makeOffice({ live: [thread({ voice_count: 16, latest: back.at, voices: [...voicesOf(), human, back] })] }), view: "flat", width: 1440, height: 900 });
+  try {
+    await p.until(`!!${ROW_OF(50131)}`, "the room"); await p.styled();
+    const cell = await p.evalJs(`(() => { const who = ${ROW_OF(50130)}.querySelector(".c-voice-who"); return { w: who.getBoundingClientRect().width, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) }; })()`);
+    assert.ok(cell.w > 8.5 * cell.rem + 4 && cell.w < 14 * cell.rem - 12, `control: the human's caption sizes their column between the 8.5rem floor and the 14rem cap (${cell.w} px), where a marker could widen it`);
+    const grown = await p.evalJs(`${ROWS}.filter((r) => r.querySelector(".c-reply-to")).map((r) => { const who = r.querySelector(".c-voice-who"), m = who.querySelector(".c-reply-to"); const w = who.getBoundingClientRect().width;
+      m.style.display = "none"; const bare = who.getBoundingClientRect().width; m.style.display = ""; return [Number(r.dataset.say), Math.round((w - bare) * 10) / 10]; }).filter(([, d]) => Math.abs(d) > 0.5)`);
+    assert.deepEqual(grown, [], "every reply's names' cell is exactly as wide with its marker as without it");
+    // and a reply's name sits as far from its face as an opening line's does
+    const spacing = await p.evalJs(`[...new Set(${ROWS}.map((r) => { const f = r.querySelector(".c-voice-who > .c-face").getBoundingClientRect(), n = r.querySelector(".c-voice-who > .c-who").getBoundingClientRect(); return Math.round(n.left - f.right); }))]`);
+    assert.equal(spacing.length, 1, `one space between face and name on every line (got ${spacing.join(", ")} px)`);
+  } finally { await p.close(); }
+});
+
+test("POS-1666 · THE MARKER: Tab reaches it from the reply's name; Enter shows the line it answers IN THIS PANE (the page does not move), marked; at 390 it stays inside its row", async () => {
+  const { b, base } = await boot(false);
+  const p = await openPage(b, base, { office: makeOffice({ live: [thread()] }), view: "flat", width: 390, height: 844 });
+  try {
+    await p.until(ROOM_SHOWN, "the room"); await p.styled();
+    // the pane at its end: amia's 20:12 question answers pica's first line (50101), which is then far above what the pane shows
+    await p.evalJs(`(() => { const l = ${PANE}; l.scrollTop = l.scrollHeight; return true; })()`);
+    const before = await p.evalJs(`({ pane: ${PANE}.scrollTop, page: Math.round(window.scrollY) })`);
+    assert.ok(before.pane > 0, `control: the pane scrolls (${before.pane}px), so where it lands is the press's doing`);
+    const fits = await p.evalJs(`(() => { const r = ${ROW_OF(50112)}.getBoundingClientRect(), m = ${MARKER(50112)}.getBoundingClientRect(), s = ${ROW_OF(50112)}.querySelector(".c-said");
+      return { inRow: m.left >= r.left - 1 && m.right <= r.right + 1, said: s.scrollWidth <= s.clientWidth + 1, text: ${MARKER(50112)}.textContent }; })()`);
+    assert.deepEqual(fits, { inRow: true, said: true, text: "↩ to pica: Welcome, everyone! Sorbet's on the counter…" }, "the marker fits its row at 390 and the message is not squeezed");
+    await p.evalJs(`${ROW_OF(50112)}.querySelector(".c-who").focus(); true`);
+    await p.key("Tab");
+    assert.equal(await p.evalJs(`document.activeElement === ${MARKER(50112)}`), true, "the next tab stop after the reply's name is its marker");
+    // (reaching it by keyboard may scroll the page to it, as focus does: what the PRESS moves is measured from here)
+    before.page = await p.evalJs(`Math.round(window.scrollY)`);
+    await p.key("Enter");
+    await p.until(`${ROW_OF(50101)}.classList.contains("is-target")`, "the line it answers, marked as the one shown");
+    const after = await p.evalJs(`(() => { const pane = ${PANE}.getBoundingClientRect(), r = ${ROW_OF(50101)}.getBoundingClientRect();
+      return { inPane: r.top >= pane.top - 1 && r.top < pane.bottom, pane: ${PANE}.scrollTop, page: Math.round(window.scrollY), marked: ${CARD}.querySelectorAll(".is-target").length }; })()`);
+    assert.equal(after.inPane, true, "on screen in its pane");
+    assert.ok(after.pane < before.pane, `the pane moved up to it (${before.pane} → ${after.pane})`);
+    assert.equal(after.page, before.page, "and the page did not move");
+    assert.equal(after.marked, 1);
+    assert.deepEqual(findReads(p), [], "nothing read");
+  } finally { await p.close(); }
+});
+
+test("POS-1666 · THE PINNED CARD changes with the same data; without circles new talk lands at the end, marked, and Pause holds it; the choice carries to the next page; a browser that keeps nothing still has it", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [thread(), thread({ id: ROOM_B })] };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "none", width: 1440, height: 900 });
+  try {
+    await p.until(ROOM_SHOWN, "the room"); await p.styled();
+    await p.until(UPDATES_SHOWN, "the updates line");
+    await press(p, `${CARD}.querySelector("[data-pin]")`);
+    await p.until(`!!${CARD}.closest("[data-held]")`, "the card pinned");
+    const data = await p.evalJs(`JSON.stringify(${CARD}.__t)`);
+    assert.equal(await p.evalJs(`${PANE}.dataset.view`), "flat");
+    await press(p, VIEW_BTN);
+    await p.until(`${PANE}.dataset.view === "circles"`, "the pinned card redrawn with circles");
+    assert.equal(await p.evalJs(`!!${CARD}.closest("[data-held]")`), true, "still the pinned card");
+    assert.equal(await p.evalJs(`JSON.stringify(${CARD}.__t)`), data, "from the same room data");
+    assert.equal(await p.evalJs(`document.querySelector('[data-live] [data-thread="${ROOM_B}"] .c-voices').dataset.view`), "circles", "and the list's card with it");
+    await press(p, VIEW_BTN);
+    await p.until(`${PANE}.dataset.view === "flat"`, "and back");
+    // new talk without circles: a deep reply and a new line land at the end, marked, the reply saying whom it answers
+    const reply = { handle: "seth", standing: "resident", said: "An invented late reply to the lemon question.", at: "2026-11-14T20:20:00.000Z", at_ms: 1794687600000, id: 50120, reply_to: 50102, circle: 50101 };
+    state.live = [thread({ voice_count: 15, latest: reply.at, voices: [...voicesOf(), reply] }), thread({ id: ROOM_B })];
+    await p.poll();
+    await p.until(`!!${ROW_OF(50120)}`, "the new reply");
+    assert.equal(await p.evalJs(`${PANE}.lastElementChild.dataset.say`), "50120", "at the end, where it was said");
+    assert.equal(await p.evalJs(`${ROW_OF(50120)}.classList.contains("is-new")`), true, "marked new");
+    assert.equal(await p.evalJs(`${MARKER(50120)}.dataset.parent`), "s50102");
+    assert.equal(await p.evalJs(`${CARD}.querySelectorAll("[data-new]").length`), 0, "nothing held behind an offer");
+    // Pause: nothing on the page moves until Resume
+    await press(p, `document.querySelector("[data-pause]")`);
+    const more = { handle: "noe", standing: "resident", said: "An invented line said while paused.", at: "2026-11-14T20:21:00.000Z", at_ms: 1794687660000, id: 50121, circle: 50121 };
+    state.live = [thread({ voice_count: 16, latest: more.at, voices: [...voicesOf(), reply, more] }), thread({ id: ROOM_B })];
+    await p.poll(); await new Promise((ok) => setTimeout(ok, 700));
+    assert.equal(await p.evalJs(`!!${ROW_OF(50121)}`), false, "paused: the line waits");
+    await press(p, `document.querySelector("[data-pause]")`);
+    await p.until(`!!${ROW_OF(50121)}`, "Resume brings it in");
+    assert.equal(await p.evalJs(`${ROW_OF(50121)}.classList.contains("is-new")`), true);
+    // choose circles here; the next page of this browser starts with them
+    await press(p, VIEW_BTN);
+    await p.until(`${PANE}.dataset.view === "circles"`, "circles chosen");
+  } finally { await p.close(); }
+  const q = await openPage(b, base, { office: makeOffice({ live: [thread()] }), view: "keep", width: 390, height: 844 });
+  try {
+    await q.until(ROOM_SHOWN, "the room on the next page");
+    assert.equal(await q.evalJs(`${PANE}.dataset.view`), "circles", "the kept choice");
+    assert.equal(await q.evalJs(`${VIEW_BTN}.getAttribute("aria-pressed")`), "true");
+  } finally { await q.close(); }
+  // a browser whose storage cannot be reached at all: without circles, and the choice still works for this visit
+  const r = await openPage(b, base, { office: makeOffice({ live: [thread()] }), view: "keep", storage: "blocked", width: 390, height: 844 });
+  try {
+    await r.until(ROOM_SHOWN, "the room with no storage");
+    assert.equal(await r.evalJs(`(() => { try { localStorage; return "reachable"; } catch (e) { return "blocked"; } })()`), "blocked", "control: storage really is out of reach");
+    assert.equal(await r.evalJs(`${PANE}.dataset.view`), "flat", "nothing can be kept: without circles");
+    await r.until(UPDATES_SHOWN, "the updates line");
+    await press(r, VIEW_BTN);
+    await r.until(`${PANE}.dataset.view === "circles"`, "the choice works for this visit");
+    assert.equal(await r.evalJs(`${VIEW_BTN}.getAttribute("aria-pressed")`), "true");
+  } finally { await r.close(); }
+});
+
+test("POS-1666 · WITHOUT CIRCLES a room longer than its read still says so, in the same plain sentence (POS-1726: no button, no reader in the card)", async () => {
+  const { b, base } = await boot(false);
+  const long = () => thread({ voice_count: 94, voices_earlier: { remaining: 80, before_ms: 1794686460000, before: "2026-11-14T20:01:00.000Z", note: "pass voices_before=1794686460000 for the 80 before these" } });
+  const p = await openPage(b, base, { office: makeOffice({ live: [long()], room: (id) => roomFind(id) }), view: "flat" });
+  try {
+    await p.until(ROOM_SHOWN, "the room");
+    await p.until(`!!${CARD}.querySelector("[data-room-earlier-words]")`, "the room says it is longer than its read");
+    assert.equal(await p.evalJs(`${PANE}.dataset.view`), "flat");
+    assert.deepEqual(await p.evalJs(SAYS), FLAT.map((l) => l.id), "the lines the read carries, without circles");
+    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").textContent`), "This room holds 94 statements. The newest 14 are shown here; the 80 said before them are not shown yet.");
+    assert.equal(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-more]")?.textContent`), "Show 80 earlier messages", "the earlier messages' one button (until 2026-12-19 it offered the World's list here)");
+    assert.equal(/flat|without circles/i.test(await p.evalJs(`${CARD}.querySelector("[data-room-earlier-words]").parentElement.textContent`)), false);
+  } finally { await p.close(); }
+});
+
+// POS-1726, EARLIER MESSAGES LOADED IN PLACE (Darko, of "Show the 19 earlier messages": "can we do the first, but automatically done if you scroll close to
+// the top?"). An invented office holds 20 lines before the room's newest 14, served 10 a page, oldest first, with the cursor the office serves.
+const EARLY = Array.from({ length: 20 }, (_, k) => ({ handle: k % 2 ? "seth" : "pica", standing: "resident", said: `An invented earlier line, ${k + 1} of 20.`,
+  at: new Date(FLAT[0].at_ms - (20 - k) * 60000).toISOString(), at_ms: FLAT[0].at_ms - (20 - k) * 60000, id: 40001 + k, circle: 40001 + k }));
+const earlyPage = (before) => {
+  const pool = EARLY.filter((v) => v.at_ms < Number(before)), page = pool.slice(-10), left = pool.length - page.length;
+  return { status: 200, body: { now: 1, find: { room: roomHeader(ROOM), source: "record", voices: page, voices_page: { source: "record", total: 34, served: page.length, complete: left === 0, earlier: { remaining: left, before_ms: left ? page[0].at_ms : null } } } } };
+};
+const longRoom = (over = {}) => thread({ voice_count: 34, voices_earlier: { remaining: 20, before_ms: FLAT[0].at_ms, before: FLAT[0].at, note: "pass voices_before" }, ...over });
+const MORE = `${CARD}.querySelector("[data-room-earlier-more]")`;
+const EWORDS = `${CARD}.querySelector("[data-room-earlier-words]").textContent`;
+const KEYS = `${ROWS}.map((r) => r.dataset.key)`;
+const reads = (state) => state.voiceReads ?? [];
+
+test("POS-1726 · EARLIER MESSAGES: nothing read on first paint; one press, ONE read of the served cursor (one in flight); the lines go in front, not 'new', the reader's place held; then the next cursor, until the start", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`${ROWS}.length === ${FLAT.length} && !!${MORE}`, "the room's newest lines and the one button");
+    await p.styled();                      // the page's own styles: the room's pane is the scroll box it is on the page
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 20 earlier messages");
+    assert.equal(await p.evalJs(EWORDS), "This room holds 34 statements. The newest 14 are shown here; the 20 said before them are not shown yet.");
+    await new Promise((ok) => setTimeout(ok, 1200));
+    assert.deepEqual(reads(state), [], "nothing is read on first paint");
+    // the line the reader sees first, and where it sits in the pane
+    const AT = (id) => `(Math.round(${PANE}.querySelector('.c-voice[data-say="${id}"]').getBoundingClientRect().top - ${PANE}.getBoundingClientRect().top) || 0)`;   // (|| 0: a -0 is no number to the browser's wire)
+    const firstAt = await p.evalJs(AT(FLAT[0].id));
+    // three presses at once: one read, of exactly the cursor the list served
+    await p.evalJs(`(() => { const b = ${MORE}; b.click(); b.click(); b.click(); return true; })()`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "ten earlier lines, in front");
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms)], "ONE read, of the cursor the office served");
+    assert.deepEqual((await p.evalJs(`${ROWS}.slice(0, 10).map((r) => Number(r.dataset.say))`)), EARLY.slice(10).map((v) => v.id), "the earlier page goes in front, in its own order");
+    assert.equal(await p.evalJs(`${ROWS}.filter((r) => r.classList.contains("is-new")).length`), 0, "lines from before are not 'new'");
+    assert.equal(await p.evalJs(AT(FLAT[0].id)), firstAt, "the reader's place in the pane is held: the line they saw first has not moved");
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 10 earlier messages", "the next cursor, as the answer served it");
+    // the next press: the rest, and the room's start
+    await p.evalJs(`${MORE}.click(); true`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 20}`, "all twenty");
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms), String(EARLY[10].at_ms)]);
+    assert.equal(await p.evalJs(`!!${MORE}`), false, "no button once the office says the page is complete");
+    assert.equal(await p.evalJs(EWORDS), "This is the start of this room.");
+  } finally { await p.close(); }
+});
+
+test("POS-1726 · EARLIER MESSAGES survive the poll: a poll that slides the list's window keeps every loaded line, each once, none dropped at the seam", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    await p.evalJs(`${MORE}.click(); true`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "ten earlier lines");
+    // the room talks: the list now carries its newest 14 from the SECOND line on, with a new one at the end, and its cursor moves to that second line
+    const said = { handle: "noe", standing: "resident", said: "An invented new line, after the reader loaded earlier ones.", at: "2026-11-14T20:20:00.000Z", at_ms: FLAT[FLAT.length - 1].at_ms + 300000, id: 50140, circle: 50140 };
+    const windowed = [...voicesOf().slice(1), said];
+    state.live = [longRoom({ voice_count: 35, latest: said.at, voices: windowed, voices_earlier: { remaining: 21, before_ms: FLAT[1].at_ms, before: FLAT[1].at, note: "pass voices_before" } })];
+    await p.poll();
+    await p.until(`${ROWS}.length === ${FLAT.length + 10 + 1}`, "the new line, beside every line already shown");
+    const keys = await p.evalJs(KEYS);
+    assert.equal(new Set(keys).size, keys.length, "no line doubled");
+    assert.ok(keys.includes(`s${FLAT[0].id}`), "the line that slid out of the list's window is still there (kept at the seam)");
+    assert.ok(keys.includes("s50140") && keys.includes("s40011"), "and the new line and the loaded ones");
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 10 earlier messages", "the cursor stays the one the earlier read served");
+  } finally { await p.close(); }
+});
+
+test("POS-1726 · EARLIER MESSAGES by scroll: only the reader's own scroll near the top loads (never a paint); a failed read says so, keeps the button and never retries by itself", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    // a programmatic scroll to the top (as a paint would) loads nothing
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 0; ${PANE}.dispatchEvent(new Event("scroll")); return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 500));
+    assert.deepEqual(reads(state), [], "no read without the reader's own hand");
+    // the reader's own wheel, then the top comes near: one read
+    await p.evalJs(`(() => { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 })); ${PANE}.scrollTop = 0; ${PANE}.dispatchEvent(new Event("scroll")); ${PANE}.dispatchEvent(new Event("scroll")); return true; })()`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "the scroll loaded the earlier page");
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms)], "one read for the scroll");
+  } finally { await p.close(); }
+  const down = { live: [longRoom()], roomVoices: () => ({ status: 503, body: { error: "bounce", code: 503 } }) };
+  const q = await openPage(b, base, { office: makeOffice(down), view: "flat", height: 700 });
+  try {
+    await q.until(`!!${MORE}`, "the button");
+    await q.evalJs(`${MORE}.click(); true`);
+    await q.until(`/couldn't be read just now/.test(${EWORDS})`, "the failure, said");
+    assert.equal(await q.evalJs(`!!${MORE} && ${MORE}.textContent === "Show 20 earlier messages"`), true, "the button stays");
+    assert.match(await q.evalJs(EWORDS), /Press the button, or scroll up again, to ask once more\.$/, "and says how to ask again");
+    // nothing asks again by itself (no timer, no poll); a programmatic scroll to the top is no act of the reader's
+    await q.poll();
+    await q.evalJs(`(() => { ${PANE}.scrollTop = 0; ${PANE}.dispatchEvent(new Event("scroll")); return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 1200));
+    assert.deepEqual(reads(down), [String(FLAT[0].at_ms)], "no retry by itself");
+    // the reader's own new scroll asks once more (POS-1726: "the next read again needs the reader's own press or scroll")
+    await q.evalJs(`(() => { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 })); ${PANE}.scrollTop = 0; ${PANE}.dispatchEvent(new Event("scroll")); return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 600));
+    assert.deepEqual(reads(down), [String(FLAT[0].at_ms), String(FLAT[0].at_ms)], "the reader's new scroll: one more read, of the same served cursor");
+    // an office that answers without lines: the plain sentence and no button
+  } finally { await q.close(); }
+  const bare = { live: [longRoom()], roomVoices: () => ({ status: 200, body: { now: 1, find: { room: roomHeader(ROOM), source: "record" } } }) };
+  const r = await openPage(b, base, { office: makeOffice(bare), view: "flat", height: 700 });
+  try {
+    await r.until(`!!${MORE}`, "the button");
+    await r.evalJs(`${MORE}.click(); true`);
+    await r.until(`!${MORE}`, "an answer without lines takes the button away");
+    assert.equal(await r.evalJs(EWORDS), "This room holds 34 statements. The newest 14 are shown here. The 20 said before them are not shown on this page.");
+  } finally { await r.close(); }
+});
+
+// Review F1 on site 677: the load's own draw left a landing (the reader's place when the load fired) that the next poll spent, putting the reader back there
+test("POS-1726 · EARLIER MESSAGES, THE READER MOVES ON: after earlier lines load and the reader scrolls on, a quiet poll leaves them where they are", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    await p.styled();
+    const TOP = `Math.round(${PANE}.scrollTop)`;
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 120; return true; })()`);
+    await p.evalJs(`${MORE}.click(); true`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "ten earlier lines, the reader's place held");
+    await new Promise((ok) => setTimeout(ok, 200));
+    const held = await p.evalJs(TOP);
+    assert.ok(held > 270, `control: the load held the reader's place, lower in a longer pane (scrollTop ${held})`);
+    // the reader scrolls on, up into the lines just loaded
+    await p.evalJs(`(() => { ${PANE}.scrollTop = ${held - 150}; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const moved = await p.evalJs(TOP);
+    assert.ok(Math.abs(moved - (held - 150)) <= 1, "control: the reader moved");
+    // a quiet poll (the same answer: nothing in the room moved)
+    await p.poll();
+    await new Promise((ok) => setTimeout(ok, 600));
+    assert.equal(await p.evalJs(TOP), moved, "the poll leaves the reader where they are, not where they were when the load fired");
+    assert.equal(await p.evalJs(`${ROWS}.length`), FLAT.length + 10, "and every line is still there");
+  } finally { await p.close(); }
+});
+
+// Review F3 on site 677: a room that settles moves from "Happening now" to "Gone quiet", and its card there is a new one; the lines the reader loaded go with it
+test("POS-1726 · EARLIER MESSAGES OUTLIVE THE SETTLING: a room that moves from live to Gone quiet keeps the earlier lines the reader loaded, and its button's count", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], closed: [], roomVoices: (before) => earlyPage(before) };
+  // (the pages of one run share a browser profile: a pin an earlier test left on this room would keep it in the pinned box, out of both lists)
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700, init: `try { localStorage.removeItem("pm.conversations.pinned"); } catch (e) { /* none */ }` });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    await p.evalJs(`${MORE}.click(); true`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "ten earlier lines");
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 10 earlier messages");
+    // an ask of the list (a poll asked while another is out is folded into it; under a loaded run the harness's poll can be, so it asks again until seen)
+    const pollUntil = async (js, what) => { for (let i = 0; ; i++) { await p.poll(); try { await p.until(js, what, 5000); return; } catch (e) { if (i === 3) throw e; } } };
+    // the room settles: the next answer carries it in the finished list, not the live one
+    state.live = [];
+    state.closed = [longRoom({ live: false })];
+    await pollUntil(`!!document.querySelector('[data-closed] [data-thread="${ROOM}"]') && !document.querySelector('[data-live] [data-thread="${ROOM}"]')`, "the room in Gone quiet");
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "the loaded lines, still there");
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 10 earlier messages", "the button's count is as it was");
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms)], "and nothing was read again");
+    // and when the room is on the page no more, its lines go: it comes back with only what its read carries
+    state.closed = [];
+    await pollUntil(`!${CARD}`, "the room gone from the page");
+    state.closed = [longRoom({ live: false })];
+    await pollUntil(`!!${CARD} && ${ROWS}.length === ${FLAT.length}`, "the room again, with only its newest lines");
+    assert.equal(await p.evalJs(`${MORE}.textContent`), "Show 20 earlier messages");
+  } finally { await p.close(); }
+});
+
+// Review F4 on site 677: an "act" was any key or press anywhere, so typing in a field could make one, and a scroll event the page made later could spend it
+test("POS-1726 · EARLIER MESSAGES, ONLY THE READER'S SCROLLING: a key typed in a field is no act, and a scroll event long after the reader's own input reads nothing", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    await p.styled();
+    // a real scroll up spends an act on the first earlier page
+    await p.evalJs(fling(5, 40));
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "the first earlier page");
+    assert.equal(reads(state).length, 1, "control: the reader's scroll read once");
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 400; return true; })()`);   // (the fling left the pane at its top; a scroll to the top must move it)
+    await new Promise((ok) => setTimeout(ok, 700));
+    // the reader types in a field (the speaking box, or any), and a scroll event near the top comes at once (as a paint's would): typing is no act
+    await p.evalJs(`(() => { const f = document.createElement("textarea"); f.id = "typing-here"; document.body.appendChild(f); f.focus(); f.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); ${PANE}.scrollTop = 0; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 600));
+    assert.equal(reads(state).length, 1, "a key typed in a field is no act of scrolling");
+    // the reader's hand on the pane (a new act), then nothing for a while; a scroll event the page makes long after reads nothing
+    await p.evalJs(`(() => { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 })); ${PANE}.scrollTop = 400; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 1600));
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 0; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 600));
+    assert.equal(reads(state).length, 1, "a scroll event long after the reader's own input reads nothing");
+    // control: the reader's own scroll up now reads
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 400; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 100));
+    await p.evalJs(fling(3, 40));
+    await p.until(`${ROWS}.length === ${FLAT.length + 20}`, "the second earlier page, on the reader's own scroll");
+    assert.equal(reads(state).length, 2);
+  } finally { await p.close(); }
+});
+
+// Review F6 on site 677: the reader's place was found again by a selector built from a line's key; a line with no id is keyed by its speaker's handle
+test("POS-1726 · EARLIER MESSAGES HOLD THE PLACE ON ANY LINE: the reader's line is found by its key as an attribute, so a line with no id whose handle carries a quote is held too", async () => {
+  const { b, base } = await boot(false);
+  const odd = voicesOf().map((v, i) => { if (i) return v; const { id, circle, ...rest } = v; return { ...rest, handle: 'o"brien' }; });
+  const state = { live: [longRoom({ voices: odd })], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`${ROWS}.length === ${FLAT.length} && !!${MORE}`, "the room and the button");
+    await p.styled();
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 0; return true; })()`);
+    const ODD = `${ROWS}.find((r) => (r.getAttribute("data-key") || "").endsWith('-o"brien'))`;
+    assert.equal(await p.evalJs(`!!${ODD}`), true, "control: the line with no id is drawn, keyed by its handle");
+    const AT = `(Math.round(${ODD}.getBoundingClientRect().top - ${PANE}.getBoundingClientRect().top) || 0)`;
+    const firstAt = await p.evalJs(AT);
+    await p.evalJs(`${MORE}.click(); true`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 10}`, "ten earlier lines, in front");
+    await new Promise((ok) => setTimeout(ok, 200));
+    assert.equal(await p.evalJs(AT), firstAt, "the reader's line has not moved on the screen");
+  } finally { await p.close(); }
+});
+
+// ONE READ PER ACT (POS-1726, Wright: "a single fling must not chain through the room"; the `?room=` reads are paced per address at the front door and must
+// stay as rare as they are). A fling is many wheel events with no pause; it reads once, however often it brings the top near. The next read needs a new act.
+const fling = (n, gapMs) => `(async () => { for (let i = 0; i < ${n}; i++) { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 })); ${PANE}.scrollTop = 0; ${PANE}.dispatchEvent(new Event("scroll")); await new Promise((ok) => setTimeout(ok, ${gapMs})); } return true; })()`;
+test("POS-1726 · EARLIER MESSAGES, ONE READ PER ACT: one fling of many wheel events makes exactly one read; a second, separate scroll makes the next; a 429 is said in the room's words, keeps the button, and is not retried by itself", async () => {
+  const { b, base } = await boot(false);
+  const state = { live: [longRoom()], roomVoices: (before) => earlyPage(before) };
+  const p = await openPage(b, base, { office: makeOffice(state), view: "flat", height: 700 });
+  try {
+    await p.until(`!!${MORE}`, "the button");
+    await p.styled();
+    // one fling: 40 wheel events, 40 ms apart (1.6 s of the reader's hand never still), each bringing the top of the lines near
+    await p.evalJs(fling(40, 40));
+    await p.until(`${ROWS}.length >= ${FLAT.length + 10}`, "the first earlier page");
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms)], "one fling, ONE read, though it brought the top near forty times and its answer landed mid-fling");
+    assert.equal(await p.evalJs(`!!${MORE} && ${MORE}.textContent`), "Show 10 earlier messages", "the next page waits for the reader");
+    // the hand is still: nothing more
+    await new Promise((ok) => setTimeout(ok, 900));
+    assert.equal(reads(state).length, 1, "nothing read while the hand is still");
+    // a second, separate scroll, by a reader already at the very top: their wheel scrolls nothing, so no scroll event comes, and the wheel is the act
+    await p.evalJs(`(() => { ${PANE}.scrollTop = 0; return true; })()`);
+    await new Promise((ok) => setTimeout(ok, 700));      // that scroll's event comes and goes: it is no act of the reader's
+    assert.equal(reads(state).length, 1, "a scroll the page made reads nothing");
+    // a wheel DOWN that really scrolls the pane down, still within reach of the top, fires a scroll event: it is not toward the top, so it reads nothing
+    // (review F2 on site 677: until then any scroll near the top read, and this step sent no scroll event, so it never reached that line)
+    await p.evalJs(`(() => { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: 400 })); ${PANE}.scrollTop = 60; return true; })()`);
+    await p.until(`Math.round(${PANE}.scrollTop) === 60`, "the pane scrolled down");
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(reads(state).length, 1, "a scroll DOWN near the top reads nothing");
+    await p.evalJs(`(() => { ${PANE}.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 })); return true; })()`);
+    await p.until(`${ROWS}.length === ${FLAT.length + 20}`, "the second earlier page");
+    assert.deepEqual(reads(state), [String(FLAT[0].at_ms), String(EARLY[10].at_ms)], "a new act, ONE more read, of the cursor the last answer served");
+  } finally { await p.close(); }
+  // the front door's "slow down": said as that, the button kept, no read until the reader's own next act
+  const slow = { live: [longRoom()], roomVoices: () => ({ status: 429, body: { error: "slow_down" } }) };
+  const q = await openPage(b, base, { office: makeOffice(slow), view: "flat", height: 700 });
+  try {
+    await q.until(`!!${MORE}`, "the button");
+    await q.styled();
+    await q.evalJs(fling(30, 40));
+    await q.until(`/asked this page to wait/.test(${EWORDS})`, "the refusal, said");
+    assert.equal(await q.evalJs(EWORDS), "This room holds 34 statements. The newest 14 are shown here; the 20 said before them are not shown yet. The office asked this page to wait, so the earlier messages weren't read. Press the button, or scroll up again, to ask once more.");
+    assert.equal(await q.evalJs(`!!${MORE} && ${MORE}.textContent`), "Show 20 earlier messages", "the button stays");
+    await q.poll();
+    await new Promise((ok) => setTimeout(ok, 1200));
+    assert.equal(reads(slow).length, 1, "one fling, one refused read, and no retry by itself (no timer, no poll)");
+    await q.evalJs(`${MORE}.click(); true`);
+    await new Promise((ok) => setTimeout(ok, 600));
+    assert.equal(reads(slow).length, 2, "the reader's press asks once more");
+  } finally { await q.close(); }
+});
+
+// the page's own styles, in before the first paint (the harness serves the page bare): a room's pane is then the scroll box it is on the page when first drawn
+const STYLED_FROM_START = `(() => { const put = () => { if (!document.head || document.getElementById("early-style")) return !!document.head; const s = document.createElement("style"); s.id = "early-style"; s.textContent = ${JSON.stringify(STYLE)}; document.head.appendChild(s); return true; }; if (!put()) { const mo = new MutationObserver(() => { if (put()) mo.disconnect(); }); mo.observe(document, { childList: true, subtree: true }); } })();`;
+test("POS-1726 · EVERY ROOM OPENS AT ITS NEWEST LINE (Darko: \"and start every scroll at the bottom\"): a finished room's pane too, where until 2026-12-19 it opened at its first line", async () => {
+  const { b, base } = await boot(false);
+  const done = thread({ id: "t-done", live: false, place: "The Old Pier" });
+  const p = await openPage(b, base, { office: makeOffice({ live: [], closed: [done] }), view: "flat", height: 700, init: STYLED_FROM_START });
+  try {
+    const PANE2 = `document.querySelector('[data-closed] [data-thread="t-done"] .c-voices')`;
+    await p.until(`!!${PANE2} && ${PANE2}.querySelectorAll(".c-voice").length === ${FLAT.length}`, "the finished room");
+    const at = await p.evalJs(`(() => { const l = ${PANE2}; return { st: Math.round(l.scrollTop), room: l.scrollHeight - l.clientHeight }; })()`);
+    assert.ok(at.room > 100, `control: the finished room is taller than its pane (${at.room}px of room beyond the pane)`);
+    assert.ok(Math.abs(at.st - at.room) <= 2, `the pane opens at its newest line (scrollTop ${at.st} of ${at.room})`);
+  } finally { await p.close(); }
+});
+
 test("CORE-144: a Chrome that never reports a DevTools URL fails the launch with its real error and leaves no child or pipe behind", async () => {
   const dir = mkdtempSync(join(tmpdir(), "core144-fake-chrome-"));
   const pidFile = join(dir, "pid"), fake = join(dir, "fake-chrome");

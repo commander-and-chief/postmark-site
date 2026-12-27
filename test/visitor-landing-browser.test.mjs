@@ -560,6 +560,25 @@ test("POS-1421 · the brand keeps its distance from 'The World' at 1440, and the
   }
 });
 
+// POS-1421 item 5 (Castle Solange, 11 December, Android Chrome, signed out): "Tapping See how it works ↓ didn't move the page", and "The SCROLL ↓ …
+// looks like a control, but it's plain text. On a phone, a tap selects the word". A REAL touch (CDP Input.dispatchTouchEvent, at the button's centre,
+// checked to be the button there) on a touch phone of 375: the Letters come to the top of the window. And the scroll cue is a caption a tap passes
+// through: unselectable, no pointer target, aria-hidden, in words that say what to do.
+test("POS-1421 · on a touch phone a tap on 'See how it works' brings the Letters up, and the scroll cue is a caption a tap passes through", { skip: SKIP }, async () => {
+  await setup();
+  const p = await openPage(browser, base, "/", { width: 375, height: 812, touch: true });
+  assert.ok(await p.evalJs(`Math.round(document.getElementById("letters").getBoundingClientRect().top)`) > 400, "the Letters start under the hero");
+  await p.tap("[data-landing-how]");
+  await p.until(`location.hash === "#letters"`, "the hash");
+  await p.until(`Math.abs(document.getElementById("letters").getBoundingClientRect().top) < 40`, "the Letters at the top of the window after a TAP");
+  const cue = await p.evalJs(`(() => { const c = document.querySelector(".pm-landing .scroll-cue"); const s = getComputedStyle(c); const b = c.getBoundingClientRect();
+    c.scrollIntoView({ block: "center" }); const r = c.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { text: c.textContent.trim(), hidden: c.getAttribute("aria-hidden"), select: s.userSelect || s.webkitUserSelect, pointer: s.pointerEvents, target: hit === c || c.contains(hit),
+      focusable: c.tabIndex >= 0 || !!c.closest("a, button, [role]") }; })()`);
+  assert.deepEqual(cue, { text: "scroll down ↓", hidden: "true", select: "none", pointer: "none", target: false, focusable: false }, "a caption: no selection, no tap target, no control");
+  await p.close();
+});
+
 // UI-83 (Darko, 13 December: "the landing page needs a link to "see the full World of {n} households" at the end of section 2"): one ordinary
 // link, last in section 02, with section 01's own number; reached by Tab from the home's card and opened by Enter, and by a real press (a mouse
 // at 1440, a touch at 375). The words are the built page's; where the build's count is unread the pure suite pins the number-less words.
