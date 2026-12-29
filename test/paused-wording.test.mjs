@@ -147,14 +147,14 @@ test("CORE-354: the stamps guide and the numbers page say no stamp payment betwe
   // otherwise (stake, vote, mint, a gift's record, dollars paying bills) is unchanged, and so is every historical date these pages cite.
   const guide = flat(said(read("town/pages/docs/stamps/index.astro")));
   for (const [sentence, where] of [
-    ["they stake and they vote, and like any stamp they can pay another household only until the noon UTC crossing on 31 December 2026", "the funding seam's opening"],
+    ["the stamps it mints are ordinary ones: they stake and they vote. What bounds money", "the funding seam's opening, which promises no paying: a gift made now is minted at a close that comes after the last paying crossing"],
     ["it stakes and votes like any other, it pays and transfers like any other until the noon UTC crossing on 31 December 2026", "the holo card"],
     ["It stakes and votes, and it spends and transfers between households until the noon UTC crossing on 31 December 2026, when stamps stop moving between households.", "the holo FAQ"],
     ["The last crossing that carries one is the noon UTC crossing on 31 December 2026; after it, stamps no longer move between households.", "the word list's pay"],
     ["so it stakes and votes (and pays and transfers until the noon UTC crossing on 31 December 2026)", "the word list's holo"],
   ]) assert.ok(guide.includes(sentence), `the stamps guide, ${where}: "${sentence}" is not on the page`);
   // the undated current claims are gone, in each wording they had
-  for (const old of [/they stake, they vote, they pay/, /stakes, votes, pays and transfers/, /spends, stakes, votes and transfers exactly like one/, /a reward in stamps, escrow/, /likely to change soon/i])
+  for (const old of [/they stake, they vote, they pay/, /stakes, votes, pays and transfers/, /spends, stakes, votes and transfers exactly like one/, /a reward in stamps, escrow/, /they can pay another household/, /likely to change soon/i])
     assert.doesNotMatch(guide, old, `the stamps guide still says ${old}`);
   const numbers = flat(said(read("town/pages/docs/numbers/index.astro")));
   assert.ok(numbers.includes("a holo stamp stakes and votes like any other, it pays and transfers like any other until the noon UTC crossing on 31 December 2026"), "the numbers page's holo note dates paying");
