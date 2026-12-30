@@ -153,6 +153,10 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
             <span class="cal-rsvp-label">{HOST_WORDS.move}</span>
             <input type="datetime-local" data-host-when />
           </label>
+          <label hidden data-host-repeat>
+            <span class="cal-rsvp-label">This time occurs twice. Which one?</span>
+            <select data-host-occurrence></select>
+          </label>
           <p class="soft">{HOST_WORDS.moveHint}</p>
           <button type="button" class="cal-rsvp-btn cal-host-quiet" data-host-move-btn>{HOST_WORDS.moveBtn}</button>
         </div>
@@ -651,7 +655,7 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
     // is the office's one-event read NOW, falling back to what the build baked; the act and its receipt are src/lib/event-host.mjs.
     // Every word the office answers with is painted as text.
     import { KEYS, AS, officeBase, tokenIsFresh } from "@/lib/auth.mjs";
-    import { hostLoader, settleHostWrite, cancelEvent, announceEvent, announceCheck, moveEvent, moveCheck, shiftedTimes, localInputValue, HOST_WORDS } from "@/lib/event-host.mjs";
+    import { hostLoader, settleHostWrite, cancelEvent, announceEvent, announceCheck, moveEvent, moveCheck, shiftedTimes, localInputValue, localInstants, moveInstant, HOST_WORDS } from "@/lib/event-host.mjs";
     import { eventReadUrl } from "@/lib/announcements.mjs";
     import { identityProvider } from "@/lib/resident-identity.mjs";
 
@@ -703,6 +707,19 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
       // the gate, and a /me or event read that lands after a later load is dropped, so a slow answer can't reopen the controls after a
       // sign-out; a write settles only for the sign-in that sent it (settleHostWrite)
       const whenBox = hostBox.querySelector("[data-host-when]");
+      const occurrence = hostBox.querySelector("[data-host-occurrence]");
+      const showOccurrences = () => {
+        const options = localInstants(whenBox.value);
+        occurrence.parentElement.hidden = options.length !== 2;
+        occurrence.replaceChildren(new Option("Choose a time", ""));
+        if (options.length === 2) {
+          options.forEach((t, i) => {
+            const utc = new Date(t).toISOString().slice(0, 16).replace("T", " ");
+            occurrence.add(new Option((i ? "Second" : "First") + " (" + utc + " UTC)", String(t)));
+          });
+        }
+      };
+      whenBox.addEventListener("input", showOccurrences);
       const loader = hostLoader({
         built,
         readMe: async () => {
@@ -723,7 +740,8 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
         },
         onGate: (g, ev) => {
           gate = g; evNow = ev;
-          if (whenBox && !whenBox.value) whenBox.value = localInputValue(ev.starts);
+          if (!whenBox.value) whenBox.value = localInputValue(ev.starts);
+          showOccurrences();
           hostBox.hidden = !g.show;
           if (!g.show) return;
           if (g.open) named(line, HOST_WORDS.line, g.handle); else line.textContent = g.line;
@@ -754,8 +772,14 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
       // (office #1341), so the page prepares no note of its own and never touches the host's draft above
       hostBox.querySelector("[data-host-move-btn]")?.addEventListener("click", async () => {
         if (sending || !gate.open) return;
-        const raw = hostBox.querySelector("[data-host-when]").value;
-        const when = raw ? new Date(raw).getTime() : NaN;   // a datetime-local value is the reader's own local time
+        const raw = whenBox.value;
+        const when = moveInstant(evNow, raw, occurrence.value);
+        if (raw && !Number.isFinite(when)) {
+          const title = localInstants(raw).length === 2
+            ? "Choose the first or second occurrence of this time."
+            : "That time does not exist on your local clock. Pick another time.";
+          return paint({ kind: "bounce", title });
+        }
         const no = moveCheck(evNow, when);
         if (no) return paint({ kind: "bounce", title: no });
         const times = shiftedTimes(evNow, when);
@@ -842,6 +866,8 @@ const preview = handlesPreview([event.host], new Map(residents.map((r) => [r.han
     .cal-host-move { display: grid; gap: 0.5em; margin: 0 0 1em; padding-bottom: 0.9em; border-bottom: 1px dashed var(--pm-line); }
     .cal-host-move .cal-rsvp-btn { justify-self: start; }
     .cal-host-move label, .cal-host-tell label { display: grid; gap: 0.35em; }
+    .cal-host-move [data-host-repeat][hidden] { display: none; }
+    .cal-host-move select { font: inherit; max-width: 100%; }
     .cal-host-move input { justify-self: start; }
     .cal-host-move input { font: inherit; padding: 0.4em; border: 1px solid var(--pm-line); border-radius: 6px; background: #fffdf7; color: var(--pm-ink); color-scheme: light; }
     .cal-host-confirm { margin: 0.6em 0 0; }

@@ -399,3 +399,40 @@ test("POS-1662 · the office's receipt is painted as it comes, in both states, f
   const gone = await need("announceEvent")({ base: "https://o.test", token: "tok", event: "june/x", handle: "june", text: "x", fetchImpl: async () => { throw new Error("offline"); } });
   assert.equal(gone.kind, "unreachable"); assert.equal(gone.body, need("HOST_WORDS").unsure.announce);
 });
+
+// The event page uses the host's local clock. Restore the runner's zone even on failure.
+test("Move it: preserve the original instant and require a choice during a repeated hour", () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const now = Date.parse("2026-12-29T00:00Z");
+    for (const starts of ["2027-01-10T18:00:45Z", "2027-11-07T05:30Z", "2027-11-07T06:30Z"]) {
+      const raw = H.localInputValue(starts);
+      const when = H.moveInstant({ starts }, raw, "");
+      assert.equal(H.moveCheck({ starts }, when, now), H.HOST_WORDS.sameWhen);
+    }
+    const ev = { starts: "2027-11-06T14:00Z", ends: "2027-11-06T15:00Z", doors_open: "2027-11-06T13:45Z" };
+    const raw = "2027-11-07T01:30";
+    const [first, second] = H.localInstants(raw);
+    assert.equal(first, Date.parse("2027-11-07T05:30Z"));
+    assert.equal(second, Date.parse("2027-11-07T06:30Z"));
+    assert.ok(Number.isNaN(H.moveInstant(ev, raw, "")));
+    assert.ok(Number.isNaN(H.moveInstant(ev, raw, "stale")));
+    for (const choice of [first, second]) {
+      const n = H.moveInstant(ev, raw, String(choice));
+      assert.equal(n, choice);
+      const shifted = H.shiftedTimes(ev, n);
+      assert.equal(Date.parse(shifted.ends), choice + 3600000);
+      assert.equal(Date.parse(shifted.doors_open), choice - 900000);
+    }
+    assert.deepEqual(H.localInstants("2027-03-14T02:30"), []);
+    assert.ok(Number.isNaN(H.moveInstant(ev, "2027-03-14T02:30", "")));
+    assert.equal(H.moveInstant(ev, "2027-03-14T03:30", ""), Date.parse("2027-03-14T07:30Z"));
+    process.env.TZ = "Australia/Lord_Howe";
+    const fold = H.localInstants("2027-04-04T01:45");
+    assert.equal(fold[1] - fold[0], 1800000);
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});

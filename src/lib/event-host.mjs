@@ -197,6 +197,30 @@ export function localInputValue(when) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// datetime-local omits the offset. Date picks the earlier occurrence in a
+// fold and normalises a gap forward. Round-trip before trusting either.
+// The next day's offset gives the actual size of a rollback (not always 1 h).
+export function localInstants(raw) {
+  const first = Date.parse(raw);
+  if (!Number.isFinite(first) || localInputValue(first) !== raw) return [];
+  const d = new Date(first);
+  const tomorrow = new Date(first + 86400000);
+  const later = first + (tomorrow.getTimezoneOffset() - d.getTimezoneOffset()) * 60000;
+  return later > first && localInputValue(later) === raw ? [first, later] : [first];
+}
+
+// Preserve the precise saved instant (including seconds) for an untouched
+// minute. Only an explicit choice of the other occurrence should move it.
+export function moveInstant(ev, raw, choice) {
+  const options = localInstants(raw);
+  const start = ms(ev?.starts);
+  const same = raw && raw === localInputValue(start);
+  if (same && !choice) return start;
+  const selected = options.length === 1 ? options[0] : options.find(t => String(t) === choice);
+  if (selected == null) return NaN;
+  return same && Math.abs(start - selected) < 60000 ? start : selected;
+}
+
 // ── the host's sign-in, as turns (Facet's read of #559) ─────────────────────
 
 /**
